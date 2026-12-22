@@ -23,7 +23,8 @@ class HAClient:
         self.token = token
         self.timeout = timeout
 
-    def _request(self, method: str, path: str, payload: dict | None = None):
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 timeout: float | None = None):
         req = urllib.request.Request(
             self.base + path,
             method=method,
@@ -32,7 +33,7 @@ class HAClient:
                      "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 body = resp.read()
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
@@ -55,6 +56,17 @@ class HAClient:
     def get_state(self, entity_id: str) -> str | None:
         data = self._request("GET", f"/api/states/{entity_id}")
         return data.get("state")
+
+    def get_state_dict(self, entity_id: str,
+                       timeout: float | None = None) -> dict:
+        """Full state dict (state + attributes) for one entity."""
+        return self._request("GET", f"/api/states/{entity_id}",
+                             timeout=timeout)
+
+    def get_states(self, timeout: float | None = None) -> list:
+        """All entity states; used to auto-discover weather.* ."""
+        data = self._request("GET", "/api/states", timeout=timeout)
+        return data if isinstance(data, list) else []
 
     def call_service(self, domain: str, service: str, data: dict) -> None:
         self._request("POST", f"/api/services/{domain}/{service}", data)
@@ -88,6 +100,22 @@ class HAClient:
                 errors.append(str(exc))
                 log.warning("notify.%s failed (%s); trying fallback", svc, exc)
         raise HAError("all notify attempts failed: " + " | ".join(errors))
+
+    def echo_custom_command(self, media_player_entity: str,
+                            command: str) -> None:
+        """Send Alexa a custom command (as if spoken) via
+        media_player.play_media, e.g. "Show front door" or "Go home".
+        There is no direct "display this camera entity" service; the
+        custom command is the documented workaround, and the camera
+        must already be known to Alexa under that name."""
+        self.call_service("media_player", "play_media", {
+            "entity_id": media_player_entity,
+            "media_content_id": command,
+            "media_content_type": "custom",
+        })
+
+    def show_camera(self, media_player_entity: str, command: str) -> None:
+        self.echo_custom_command(media_player_entity, command)
 
     def camera_snapshot(self, camera_entity: str) -> bytes:
         req = urllib.request.Request(

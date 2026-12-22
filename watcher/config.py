@@ -34,6 +34,17 @@ class Config:
     use_ha_camera_stream: bool = True  # MJPEG stream; snapshots are fallback
     greeting_name: str = "friend"
     greeting_template: str = "Welcome home, {name}. It's {time}."
+    smart_greeting: bool = True       # time-of-day + weather; false = template
+    weather_entity: str = ""          # blank = auto-discover first weather.*
+    weather_cache_seconds: int = 1800
+    # Sustained-motion camera show (brief motion = false positive, ignored).
+    # Set show_camera_media_player to an Echo Show media_player.* to enable.
+    show_camera_media_player: str = ""   # e.g. media_player.bedroom_echo_show
+    show_camera_command: str = "Show front door"  # as you'd say it to Alexa
+    show_after_seconds: int = 30      # continuous motion needed
+    show_cooldown_seconds: int = 300  # min gap between camera shows
+    show_home_after_seconds: int = 15  # then send Echo home (0 = stay)
+    show_home_command: str = "Go home"  # as you'd say it to Alexa
     health_port: int = 8765
     heartbeat_file: str = "/tmp/wave-greet-heartbeat"
     poll_interval_seconds: float = 2.0   # fallback if websocket unavailable
@@ -54,6 +65,18 @@ class Config:
             out.append("cooldown_seconds must be >= 0")
         if self.sample_fps <= 0 or self.watch_window_seconds <= 0:
             out.append("sample_fps and watch_window_seconds must be > 0")
+        if self.show_camera_media_player:
+            if self.show_after_seconds <= 0:
+                out.append("show_after_seconds must be > 0")
+            if self.show_cooldown_seconds < 0:
+                out.append("show_cooldown_seconds must be >= 0")
+            if not self.show_camera_command.strip():
+                out.append("show_camera_command must not be empty")
+            if self.show_home_after_seconds < 0:
+                out.append("show_home_after_seconds must be >= 0")
+            if (self.show_home_after_seconds > 0
+                    and not self.show_home_command.strip()):
+                out.append("show_home_command must not be empty")
         return out
 
 

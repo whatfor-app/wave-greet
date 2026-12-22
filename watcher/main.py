@@ -18,7 +18,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from .config import Config, load_config
 from .cooldown import Cooldown
+from .greeting import SmartGreeter
 from .ha_client import HAClient, HAError
+from .show_camera import start_show_camera_thread
 from .wave import detect_wave_early, detect_wave_either_hand
 
 log = logging.getLogger("wave-greet")
@@ -116,10 +118,15 @@ def run(cfg: Config) -> int:
              time.monotonic() - preload_start, warmup_s)
 
     ha = HAClient(cfg.ha_url, cfg.ha_token)
+    greeter = SmartGreeter(cfg, ha)
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
-             "last_wave": None, "last_greeting": None}
+             "last_wave": None, "last_greeting": None,
+             "last_camera_show": None}
     start_health_server(cfg, state)
+    # Independent thread: sustained-motion check must keep running while
+    # the main loop blocks waiting/watching. No-op if not configured.
+    start_show_camera_thread(cfg, ha, state)
 
     log.info("WaveGreet up. dry_run=%s person_sensor=%s cooldown=%ss",
              cfg.dry_run, cfg.person_sensor_entity, cfg.cooldown_seconds)
@@ -157,7 +164,7 @@ def run(cfg: Config) -> int:
             log.info("wave seen but cooldown active (%.0fs left); no greeting",
                      cooldown.remaining())
             continue
-        message = render_greeting(cfg)
+        message = greeter.greet()
         if cfg.dry_run:
             log.info("DRY-RUN would speak via %s: %r",
                      cfg.alexa_notify_entity, message)
