@@ -23,6 +23,17 @@ frame_max_width: 640                   # downscale before Pose (0 = native)
 use_ha_camera_stream: true             # MJPEG stream; snapshots only as fallback
 greeting_name: "friend"
 greeting_template: "Welcome home, {name}. It's {time}."
+smart_greeting: true                   # time-of-day + weather phrasing
+# weather_entity: "weather.home"       # blank = auto-discover first weather.*
+
+# Sustained-motion camera show: after 30s continuous motion, show the
+# camera on an Echo Show (brief motion ignored). Blank = disabled.
+# show_camera_media_player: "media_player.bedroom_echo_show"
+# show_camera_command: "Show front door"   # as you'd say it to Alexa
+# show_after_seconds: 30
+# show_cooldown_seconds: 300
+# show_home_after_seconds: 15   # then send Echo home (0 = stay on camera)
+# show_home_command: "Go home"
 
 wave:
   raised_margin: 0.05

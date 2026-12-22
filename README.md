@@ -137,6 +137,45 @@ token in HA profile → Security if you want it fully gone.
 - HA is never exposed; watcher only makes local connections.
 - Token lives in `.env` on the NAS; config ships with placeholders only.
 
+## Smart greeting (v2, on by default — zero setup)
+The greeting adapts to the time of day (morning/afternoon/evening/night
+phrasings, rotating so it never repeats the last one), adds a short
+weather clause ("It's 24 degrees and clear outside") auto-discovered
+from HA's first `weather.*` entity (cached 30 min, 1.5 s timeout,
+fails silent if HA has no weather), notes the first wave of the day in
+the morning/afternoon, and gets weekend flavour on Sat/Sun. Kept under
+~25 spoken words. Optional env vars (none required):
+`WAVE_GREET_SMART_GREETING=false` restores the plain
+`greeting_template`; `WAVE_GREET_WEATHER_ENTITY=weather.x` picks a
+specific weather entity instead of auto-discovery.
+
+## Sustained-motion camera show (optional, off by default)
+Brief motion at the door is usually a false positive; motion that stays
+on is someone actually there. Set one env var and WaveGreet shows the
+camera on an Echo Show only after **30 s of continuous motion**:
+
+```
+WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER=media_player.bedroom_echo_show
+```
+
+It sends that Echo the custom command `Show front door` via
+`media_player.play_media` (`media_content_type: custom`) — the camera
+must already be known to Alexa under that name (i.e. "Alexa, show front
+door" works by voice). Optional overrides:
+`WAVE_GREET_SHOW_CAMERA_COMMAND` (default `Show front door`),
+`WAVE_GREET_SHOW_AFTER_SECONDS` (default 30),
+`WAVE_GREET_SHOW_COOLDOWN_SECONDS` (default 300, min gap between
+shows; motion must also clear and re-trigger),
+`WAVE_GREET_SHOW_HOME_AFTER_SECONDS` (default 15: after showing the
+camera, send the Echo back home with the custom command `Go home`;
+0 = leave the camera up), and `WAVE_GREET_SHOW_HOME_COMMAND`
+(default `Go home`). A new show before the timer fires resets it, so
+the camera stays up for the full delay after the latest show. Runs on
+its own polling
+thread, so it works while a wave watch is in progress. If you had an
+Alexa routine showing the camera on *any* motion, disable it — this
+replaces it. In dry-run it only logs.
+
 ## Future gestures (not in v1)
 Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
 AirHarp-style controls. Wave first, prove it on your camera, then cook.

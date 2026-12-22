@@ -122,3 +122,46 @@
   truncation/redaction).
 - NOT yet verified on NAS/Alexa until the updated image is pulled and
   a live wave produces speech.
+
+## Smart greeting v2
+- watcher/greeting.py: time bands 5-12/12-17/17-22/22-5 with rotating
+  variants (never repeats last), weekend pool additions, first-wave-
+  of-day note (morning/afternoon), weather auto-discovery via
+  GET /api/states (first usable weather.*), 30-min cache, 1.5 s fetch
+  timeout, fail-silent (greeting always speaks), <=25 spoken words.
+  WAVE_GREET_SMART_GREETING=false = old template, no weather fetch.
+- Tests: 53/53 (13 new in tests/test_greeting.py: band boundaries,
+  phrasing, no-repeat rotation, weather parse/discover/cache/override/
+  fail-silent/no-entity, smart-off, first-of-day, weekend, env vars).
+- NOT yet verified live on NAS/HA weather until image is pulled.
+
+## Sustained-motion camera show
+- watcher/show_camera.py: SustainedMotion state machine on its own
+  polling thread (main loop blocks waiting/watching up to 8s, so the
+  30s check cannot live there). Fires once per episode after >=30s
+  continuous on-time; off/unavailable/unknown resets; sensor already
+  on at startup starts timer at first poll; 300s cooldown from fire
+  time (set even if the HA call fails, so no retry spam); if motion
+  is still continuous when cooldown expires, it fires then.
+- Action: media_player.play_media {entity_id, media_content_id:
+  "Show front door", media_content_type: "custom"} via
+  ha_client.show_camera. Disabled unless
+  WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER is set; dry-run logs only.
+  Failures logged with HA error body, thread keeps polling.
+- Go-home: after a successful show, DelayedHome (resettable
+  threading.Timer) sends the same Echo the custom command "Go home"
+  after WAVE_GREET_SHOW_HOME_AFTER_SECONDS (default 15, 0 disables;
+  WAVE_GREET_SHOW_HOME_COMMAND overrides the phrase). A re-show
+  before the timer fires cancels/resets it. Failed show schedules
+  nothing; go-home failure is logged, no crash/retry. Dry-run logs
+  only. Health state gains last_camera_home.
+- Tests: 23 in tests/test_show_camera.py (fake clock: 29s no
+  fire / 30s fire once, brief motion, clear+retrigger, cooldown
+  block, sustained-past-cooldown, unavailable/unknown reset,
+  on-at-startup, config env/disabled/problems, play_media payload,
+  thread fire + failure-no-spam; fake timer: home fires at 15s,
+  disabled at 0, reset on re-show, home failure safe, dry-run sends
+  nothing, failed show schedules no home).
+- NOT yet verified live: needs the media_player env var set in
+  CasaOS, old instant-motion Alexa routine disabled, then someone
+  standing at the door >30s.
