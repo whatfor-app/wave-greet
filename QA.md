@@ -191,3 +191,22 @@
   snapshot fallback produces samples). Existing walking/static/
   jitter/barely-raised tests still pass.
 - NOT yet verified live; ships in the next tag after smart/show.
+
+## Bent-elbow raised gate (live 2026-12-22 22:22 IST)
+- Live: 44-47 samples, 6.0 fps, reversals=2/1 but raised=0.00/0.09,
+  rejected "wrist not raised above shoulder" while user was raising
+  his wrist. Natural bent-elbow wave at a high/angled door camera:
+  wrist_y never beats shoulder_y in image coordinates. A straight
+  arm should not be required.
+- Fix: raised = classic (wrist above shoulder by raised_margin)
+  OR bent-elbow (wrist >= elbow_margin 0.03 above elbow AND at most
+  shoulder_tolerance 0.15 below shoulder). Walking swing has wrist
+  below elbow, still rejected; waist-level forearm beyond tolerance
+  rejected; bent-elbow static rejected (no reversals).
+- Debug: wave-check log now appends per-hand geometry
+  Lgeom[min_wrist_y shoulder_y elbow_y nose_y] Rgeom[...].
+- Env overrides for wave thresholds added (none existed before):
+  WAVE_GREET_WAVE_<FIELD>, e.g. WAVE_GREET_WAVE_SHOULDER_TOLERANCE.
+  On the pre-fix image there is NO env workaround; needs this build.
+- Tests: 9 new in tests/test_bent_elbow.py; full suite 92/92.
+- NOT yet verified live; geometry log will confirm camera geometry.

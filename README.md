@@ -116,9 +116,11 @@ You want roughly ≥1 GB RAM free. The image is ~700 MB–1 GB on disk
   for a high camera angle (`raised_margin: 0.02`,
   `min_raised_fraction: 0.5`, `min_amplitude: 0.03`) and detection
   segment-searches the watch, so hand-down walk-in time doesn't delay
-  the greeting. Wave with your hand clearly above shoulder height,
-  face the camera, check you're lit. Still missing? Lower
-  `min_amplitude` to 0.02.
+  the greeting. A bent-elbow wave counts too (forearm up, wrist above
+  elbow) — no straight arm needed. Face the camera, check you're lit.
+  Still missing? Check the `geom[...]` geometry in the wave-check log
+  and lower `min_amplitude` to 0.02, or raise
+  `WAVE_GREET_WAVE_SHOULDER_TOLERANCE` (default 0.15).
 - **False greetings:** raise `min_amplitude` to 0.05 / `min_reversals`
   to 3 / `min_raised_fraction` to 0.6, or enable the optional
   `presence_entity` condition.

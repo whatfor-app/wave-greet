@@ -37,6 +37,8 @@ smart_greeting: true                   # time-of-day + weather phrasing
 
 wave:
   raised_margin: 0.02
+  elbow_margin: 0.03       # bent-elbow wave: wrist above elbow
+  shoulder_tolerance: 0.15 # ...and at most this below shoulder
   min_reversals: 2
   min_amplitude: 0.03
   min_raised_fraction: 0.5
