@@ -35,6 +35,20 @@ class HAClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 body = resp.read()
                 return json.loads(body) if body else {}
+        except urllib.error.HTTPError as exc:
+            # Include HA's response body (truncated) — a bare "400 Bad
+            # Request" is undiagnosable (seen live 2026-12-22). The body
+            # never contains our token, but redact defensively anyway.
+            try:
+                detail = exc.read().decode("utf-8", "replace").strip()
+            except Exception:
+                detail = ""
+            if self.token:
+                detail = detail.replace(self.token, "<redacted>")
+            detail = detail[:500]
+            suffix = f": {detail}" if detail else ""
+            raise HAError(f"{method} {path} failed: HTTP {exc.code} "
+                          f"{exc.reason}{suffix}") from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise HAError(f"{method} {path} failed: {exc}") from exc
 
@@ -46,11 +60,34 @@ class HAClient:
         self._request("POST", f"/api/services/{domain}/{service}", data)
 
     def speak(self, notify_entity: str, message: str) -> None:
-        """Alexa Media Player: notify.alexa_media_* with type=tts.
-        Entity 'notify.alexa_media_echo_dot' -> service 'alexa_media_echo_dot'."""
+        """Speak via a notify entity.
+
+        Modern HA notify entities (e.g. 'notify.<device>_announce' from
+        Alexa Media Player) are NOT services: calling
+        notify.<device>_announce returns HTTP 400 (seen live 2026-12-22).
+        The correct call is the notify.send_message service targeted at
+        the entity. Older Alexa Media Player setups expose a legacy
+        per-device service (notify.alexa_media_*) taking data.type
+        announce/tts, so fall back to that if send_message is rejected.
+        """
+        attempts = [
+            ("send_message", {"entity_id": notify_entity, "message": message}),
+        ]
         service = notify_entity.split(".", 1)[1] if "." in notify_entity else notify_entity
-        self.call_service("notify", service,
-                          {"message": message, "data": {"type": "tts"}})
+        if service and service != "send_message":
+            attempts.append((service, {"message": message,
+                                        "data": {"type": "announce"}}))
+            attempts.append((service, {"message": message,
+                                        "data": {"type": "tts"}}))
+        errors = []
+        for svc, data in attempts:
+            try:
+                self.call_service("notify", svc, data)
+                return
+            except HAError as exc:
+                errors.append(str(exc))
+                log.warning("notify.%s failed (%s); trying fallback", svc, exc)
+        raise HAError("all notify attempts failed: " + " | ".join(errors))
 
     def camera_snapshot(self, camera_entity: str) -> bytes:
         req = urllib.request.Request(
