@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from .config import Config, load_config
 from .cooldown import Cooldown
 from .ha_client import HAClient, HAError
-from .wave import detect_wave_either_hand
+from .wave import detect_wave_early, detect_wave_either_hand
 
 log = logging.getLogger("wave-greet")
 
@@ -91,6 +91,17 @@ def run(cfg: Config) -> int:
         for p in problems:
             log.warning("config incomplete (dry-run continues): %s", p)
 
+    # Fail fast if the pose API is missing (mediapipe>=0.10.30 removed
+    # mp.solutions; live crash 2026-12-22). Import-only, no model load.
+    try:
+        from .frames import pose_api_check
+        mp_version = pose_api_check()
+    except Exception as exc:
+        log.error("pose API self-check FAILED: %s", exc)
+        return 3
+    log.info("pose API self-check OK: mediapipe %s solutions.pose available",
+             mp_version)
+
     ha = HAClient(cfg.ha_url, cfg.ha_token)
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
@@ -114,13 +125,15 @@ def run(cfg: Config) -> int:
             from .frames import PoseTracker, collect_samples
             if tracker is None:
                 tracker = PoseTracker()  # first event pays the import cost
-            left, right = collect_samples(cfg, ha, tracker)
+            left, right, early = collect_samples(
+                cfg, ha, tracker,
+                early_check=lambda l, r: detect_wave_early(l, r, cfg.wave))
         except Exception as exc:
             log.error("frame capture/tracking failed: %s", exc)
             time.sleep(5)
             continue
 
-        result = detect_wave_either_hand(left, right, cfg.wave)
+        result = early or detect_wave_either_hand(left, right, cfg.wave)
         log.info("wave check: is_wave=%s reversals=%d raised=%.2f reason=%s",
                  result.is_wave, result.reversals, result.raised_fraction,
                  result.reason)

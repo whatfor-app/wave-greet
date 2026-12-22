@@ -128,3 +128,29 @@ def detect_wave_either_hand(left: list[Sample], right: list[Sample],
         if r.is_wave:
             return r
     return max(results, key=lambda r: (r.reversals, r.raised_fraction))
+
+
+def detect_wave_early(left: list[Sample], right: list[Sample],
+                      cfg: WaveConfig | None = None,
+                      window_seconds: float = 4.0) -> WaveResult | None:
+    """Check the trailing window so a wave can fire the instant its 2nd
+    reversal lands, instead of after the full watch window. Trailing (not
+    whole-window) so hand-down samples from walking in don't dilute the
+    raised fraction. Returns the positive result, else None."""
+    latest = max((s.t for s in left + right), default=None)
+    if latest is None:
+        return None
+    cutoff = latest - window_seconds
+    cfg = cfg or WaveConfig()
+
+    def trim(samples: list[Sample]) -> list[Sample]:
+        # Drop hand-down walk-in samples before the hand first rises;
+        # otherwise they dilute raised_fraction and delay the greeting.
+        window = [s for s in samples if s.t >= cutoff]
+        for i, s in enumerate(window):
+            if s.wrist_y < s.shoulder_y - cfg.raised_margin:
+                return window[i:]
+        return window
+
+    result = detect_wave_either_hand(trim(left), trim(right), cfg)
+    return result if result.is_wave else None

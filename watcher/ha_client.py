@@ -102,8 +102,17 @@ class HAClient:
             ws.send(json.dumps({"id": 1, "type": "subscribe_events",
                                 "event_type": "state_changed"}))
             log.info("subscribed to HA state_changed for %s", entity_id)
+            # Idle sockets time out (seen live 2026-12-22: dropped to 2s
+            # polling). Wake every 20s and ping so the connection stays up
+            # and person events arrive instantly.
+            ws.settimeout(20)
             while True:
-                msg = json.loads(ws.recv())
+                try:
+                    raw = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    ws.ping()
+                    continue
+                msg = json.loads(raw)
                 event = (msg.get("event") or {}).get("data") or {}
                 if event.get("entity_id") != entity_id:
                     continue
