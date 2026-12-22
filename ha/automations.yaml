@@ -1,0 +1,64 @@
+# WaveGreet v1: the watcher subscribes to HA state_changed itself, so NO
+# automation is required for the main flow. These are optional extras.
+# Paste into HA automations.yaml (or recreate in the UI) and fix entity IDs.
+
+# --- Optional A: pure-HA fallback greeting (no wave check) -----------------
+# If the watcher container is down, HA can still greet on person detection.
+# Disabled by default in spirit: only add this if you want the fallback,
+# otherwise you'll get greeted twice (once dumb, once smart).
+# automation:
+#   - alias: "WaveGreet fallback (person only)"
+#     trigger:
+#       - platform: state
+#         entity_id: binary_sensor.CHANGE_ME_person
+#         to: "on"
+#     condition:
+#       - condition: state
+#         entity_id: person.CHANGE_ME
+#         state: "home"
+#     action:
+#       - service: notify.CHANGE_ME_alexa
+#         data:
+#           message: "Welcome home."
+#           data:
+#             type: tts
+#     mode: single
+
+# --- Optional B: webhook trigger instead of watcher websocket -------------
+# Alternative architecture: HA automation POSTs to a webhook when a person
+# is detected, and a receiver starts the wave watch. v1 watcher does not
+# expose a webhook receiver (websocket subscription is simpler and idle
+# cost is the same); this is documented here as the alternative if the
+# websocket route ever proves flaky on your HA install type.
+# automation:
+#   - alias: "WaveGreet person webhook"
+#     trigger:
+#       - platform: state
+#         entity_id: binary_sensor.CHANGE_ME_person
+#         to: "on"
+#     action:
+#       - service: rest_command.wave_greet_person
+# rest_command:
+#   wave_greet_person:
+#     url: "http://127.0.0.1:8766/person"   # not implemented in v1
+#     method: POST
+
+# --- Optional C: stranger alert --------------------------------------------
+# Person detected while you're away -> phone notification with snapshot.
+# This one is genuinely useful alongside WaveGreet and needs no watcher.
+automation:
+  - alias: "Person at home while away"
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.CHANGE_ME_person
+        to: "on"
+    condition:
+      - condition: state
+        entity_id: person.CHANGE_ME
+        state: "not_home"
+    action:
+      - service: notify.CHANGE_ME_mobile_app
+        data:
+          title: "Person detected at home"
+          message: "Tapo saw someone while you're away."
+    mode: single
