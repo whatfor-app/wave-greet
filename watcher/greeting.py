@@ -1,7 +1,11 @@
-"""Smart greeting v2: time-of-day phrasing, optional HA weather, first
-wave of the day, weekend flavour. Zero extra setup: weather entity is
-auto-discovered from HA, and every failure falls back silently to a
-plain greeting so Alexa always speaks. Disable with
+"""Smart greeting: time-of-day phrasing, first wave of the day, weekend
+flavour. Context matters: the camera is outside the main door, so a
+wave usually means arriving home — outside weather is only spoken on
+the first wave of a morning (leaving / starting the day). Arrival
+greetings instead mention indoor temperature when HA has a climate.*
+entity with current_temperature. Zero extra setup: entities are
+auto-discovered from HA states, and every failure falls back silently
+to a plain greeting so Alexa always speaks. Disable with
 WAVE_GREET_SMART_GREETING=false (old greeting_template behaviour)."""
 from __future__ import annotations
 
@@ -101,9 +105,36 @@ def find_weather_state(states: list) -> dict | None:
     return None
 
 
+def indoor_clause(state: dict | None) -> str | None:
+    """Spoken clause from an HA climate entity state dict, or None.
+    e.g. "26 degrees inside". Only from a real current_temperature
+    attribute — never invented."""
+    if not state:
+        return None
+    if str(state.get("state") or "").strip().lower() in (
+            "", "unknown", "unavailable"):
+        return None
+    temp = (state.get("attributes") or {}).get("current_temperature")
+    if not isinstance(temp, (int, float)):
+        return None
+    return f"{round(temp)} degrees inside"
+
+
+def find_climate_state(states: list) -> dict | None:
+    """First usable climate.* entity from GET /api/states payload."""
+    for entry in states or []:
+        if not isinstance(entry, dict):
+            continue
+        entity = str(entry.get("entity_id") or "")
+        if entity.startswith("climate.") and indoor_clause(entry):
+            return entry
+    return None
+
+
 class SmartGreeter:
     """Stateful greeting builder: no-repeat rotation, first-of-day,
-    30-minute weather cache. `ha` needs get_states()/get_state_dict()
+    30-minute HA-context cache (outside weather + indoor temperature
+    from one GET /api/states). `ha` needs get_states()/get_state_dict()
     (see HAClient); any exception there is swallowed."""
 
     def __init__(self, cfg, ha=None, rng: random.Random | None = None,
@@ -114,42 +145,56 @@ class SmartGreeter:
         self.clock = clock
         self._last_template: str | None = None
         self._last_greeting_date = None
-        self._weather_clause: str | None = None
+        self._context: tuple[str | None, str | None] = (None, None)
         self._weather_entity: str = getattr(cfg, "weather_entity", "") or ""
-        self._weather_expires = 0.0
+        self._context_expires = 0.0
 
-    # -- weather ------------------------------------------------------
-    def _fetch_weather(self) -> str | None:
+    # -- HA context (weather + indoor) --------------------------------
+    def _fetch_context(self) -> tuple[str | None, str | None]:
+        """(outside weather clause, indoor clause) from one states fetch."""
         if self.ha is None:
-            return None
-        timeout = 1.5  # greeting must never wait on weather
+            return (None, None)
+        timeout = 1.5  # greeting must never wait on HA context
+        states = self.ha.get_states(timeout=timeout)
         if self._weather_entity:
-            state = self.ha.get_state_dict(self._weather_entity,
-                                           timeout=timeout)
+            state = next(
+                (s for s in states or []
+                 if isinstance(s, dict)
+                 and s.get("entity_id") == self._weather_entity), None)
+            if state is None:  # override not in states: ask HA directly
+                state = self.ha.get_state_dict(self._weather_entity,
+                                               timeout=timeout)
         else:
-            state = find_weather_state(
-                self.ha.get_states(timeout=timeout))
+            state = find_weather_state(states)
             if state:
                 self._weather_entity = state["entity_id"]
                 log.info("weather entity auto-discovered: %s",
                          self._weather_entity)
-        return weather_clause(state)
+        climate = find_climate_state(states)
+        if climate:
+            log.info("climate entity auto-discovered: %s",
+                     climate["entity_id"])
+        return (weather_clause(state), indoor_clause(climate))
+
+    def context(self) -> tuple[str | None, str | None]:
+        now = self.clock()
+        if now < self._context_expires:
+            return self._context
+        try:
+            ctx = self._fetch_context()
+        except Exception as exc:  # fail silent: greeting still speaks
+            log.info("HA context unavailable (%s); greeting without it",
+                     exc)
+            ctx = (None, None)
+        self._context = ctx
+        cache_s = getattr(self.cfg, "weather_cache_seconds", 1800)
+        # Cache failures briefly too, so a broken HA setup doesn't add
+        # latency to every greeting.
+        self._context_expires = now + (cache_s if any(ctx) else 300)
+        return ctx
 
     def weather(self) -> str | None:
-        now = self.clock()
-        if now < self._weather_expires:
-            return self._weather_clause
-        try:
-            clause = self._fetch_weather()
-        except Exception as exc:  # fail silent: greeting still speaks
-            log.info("weather unavailable (%s); greeting without it", exc)
-            clause = None
-        self._weather_clause = clause
-        cache_s = getattr(self.cfg, "weather_cache_seconds", 1800)
-        # Cache failures briefly too, so a broken HA weather setup
-        # doesn't add latency to every greeting.
-        self._weather_expires = now + (cache_s if clause else 300)
-        return clause
+        return self.context()[0]
 
     # -- greeting -----------------------------------------------------
     def greet(self, now: datetime | None = None) -> str:
@@ -172,14 +217,22 @@ class SmartGreeter:
 
         first_today = self._last_greeting_date != now.date()
         self._last_greeting_date = now.date()
-        clause = self.weather()
+        outside, inside = self.context()
         extras = []
         if first_today and band in ("morning", "afternoon"):
             extras.append("First wave of the day.")
-        if clause:
-            extras.append(f"It's {clause}.")
+        if first_today and band == "morning":
+            # Leaving / starting the day: outside weather is useful.
+            if outside:
+                extras.append(f"It's {outside}.")
+        elif inside:
+            # Arriving home from outside: he knows the outside temp;
+            # indoor temperature is the useful context.
+            extras.append(f"It's {inside}.")
         candidate = " ".join([message] + extras)
         # Keep it short enough to speak comfortably.
         if len(candidate.split()) <= 25:
             return candidate
-        return message + (f" It's {clause}." if clause else "")
+        if extras and len((message + " " + extras[-1]).split()) <= 25:
+            return message + " " + extras[-1]
+        return message

@@ -83,6 +83,109 @@ def presence_ok(cfg: Config, ha: HAClient) -> bool:
     return ok
 
 
+class GreetingAnnouncer:
+    """Wave -> (delay) -> Alexa speaks, without blocking the watcher.
+
+    The camera is outside the gate and the Echo is inside, so speaking
+    the instant a wave lands means the greeting is over before he gets
+    through the gate. With greeting_delay_seconds > 0 the greeting is
+    scheduled on a daemon timer and the main loop (and the independent
+    sustained-motion show thread) carry on unaffected.
+
+    Semantics, decided deliberately:
+    - Cooldown starts at the wave, when the greeting is accepted and
+      scheduled — same point it started before the delay existed. A
+      failed speak therefore still consumes the cooldown (no retry
+      spam), exactly as the old immediate path behaved.
+    - A second wave while a greeting is pending is ignored and does
+      not touch the cooldown, so duplicates never queue — this holds
+      even if cooldown_seconds is shorter than the delay (or 0).
+    - The message is rendered when it is spoken, not when scheduled,
+      so the spoken time/context is right when he hears it.
+    - delay <= 0 speaks immediately, synchronously, as before.
+    """
+
+    def __init__(self, cfg: Config, ha, greeter, cooldown: Cooldown,
+                 state: dict, timer_factory=threading.Timer):
+        self.cfg = cfg
+        self.ha = ha
+        self.greeter = greeter
+        self.cooldown = cooldown
+        self.state = state
+        self.timer_factory = timer_factory
+        self._lock = threading.Lock()
+        self._pending = False
+        self._timer = None
+        state.setdefault("greeting_pending", False)
+
+    @property
+    def pending(self) -> bool:
+        with self._lock:
+            return self._pending
+
+    def wave_detected(self) -> bool:
+        """Accept a wave for greeting. False = ignored (pending or
+        cooldown); True = greeting spoken now or scheduled."""
+        delay = float(getattr(self.cfg, "greeting_delay_seconds", 0) or 0)
+        with self._lock:
+            if self._pending:
+                log.info("wave seen but greeting already pending "
+                         "(%.0fs delay); no duplicate queued", delay)
+                return False
+            if not self.cooldown.fire():
+                log.info("wave seen but cooldown active (%.0fs left); "
+                         "no greeting", self.cooldown.remaining())
+                return False
+            if delay <= 0:
+                self._pending = True
+                self.state["greeting_pending"] = True
+                timer = None
+            else:
+                self._pending = True
+                self.state["greeting_pending"] = True
+                timer = self.timer_factory(delay, self._speak)
+                timer.daemon = True
+                self._timer = timer
+        if timer is None:
+            self._speak()
+        else:
+            log.info("wave seen; greeting in %.0fs via %s "
+                     "(WAVE_GREET_GREETING_DELAY_SECONDS)",
+                     delay, self.cfg.alexa_notify_entity)
+            timer.start()
+        return True
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._pending = False
+            self.state["greeting_pending"] = False
+
+    def _speak(self) -> None:
+        try:
+            message = self.greeter.greet()
+            if self.cfg.dry_run:
+                log.info("DRY-RUN would speak via %s: %r",
+                         self.cfg.alexa_notify_entity, message)
+            else:
+                self.ha.speak(self.cfg.alexa_notify_entity, message)
+                log.info("spoke via %s: %r",
+                         self.cfg.alexa_notify_entity, message)
+            self.state["last_greeting"] = datetime.now().isoformat(
+                timespec="seconds")
+        except HAError as exc:
+            log.error("Alexa speak failed: %s", exc)
+        except Exception as exc:  # timer thread must never die silently
+            log.error("greeting failed: %s", exc)
+        finally:
+            with self._lock:
+                self._timer = None
+                self._pending = False
+                self.state["greeting_pending"] = False
+
+
 def run(cfg: Config) -> int:
     problems = cfg.problems()
     if problems and not cfg.dry_run:
@@ -122,14 +225,18 @@ def run(cfg: Config) -> int:
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
              "last_wave": None, "last_greeting": None,
+             "greeting_pending": False,
              "last_camera_show": None}
+    announcer = GreetingAnnouncer(cfg, ha, greeter, cooldown, state)
     start_health_server(cfg, state)
     # Independent thread: sustained-motion check must keep running while
     # the main loop blocks waiting/watching. No-op if not configured.
     start_show_camera_thread(cfg, ha, state)
 
-    log.info("WaveGreet up. dry_run=%s person_sensor=%s cooldown=%ss",
-             cfg.dry_run, cfg.person_sensor_entity, cfg.cooldown_seconds)
+    log.info("WaveGreet up. dry_run=%s person_sensor=%s cooldown=%ss "
+             "greeting_delay=%.0fs",
+             cfg.dry_run, cfg.person_sensor_entity, cfg.cooldown_seconds,
+             cfg.greeting_delay_seconds)
     while True:
         heartbeat(cfg, state)
         state["status"] = "waiting_for_person"
@@ -160,22 +267,10 @@ def run(cfg: Config) -> int:
         if not presence_ok(cfg, ha):
             log.info("wave seen but presence condition not met; no greeting")
             continue
-        if not cooldown.fire():
-            log.info("wave seen but cooldown active (%.0fs left); no greeting",
-                     cooldown.remaining())
-            continue
-        message = greeter.greet()
-        if cfg.dry_run:
-            log.info("DRY-RUN would speak via %s: %r",
-                     cfg.alexa_notify_entity, message)
-        else:
-            try:
-                ha.speak(cfg.alexa_notify_entity, message)
-                log.info("spoke via %s: %r", cfg.alexa_notify_entity, message)
-            except HAError as exc:
-                log.error("Alexa speak failed: %s", exc)
-                continue
-        state["last_greeting"] = datetime.now().isoformat(timespec="seconds")
+        # Non-blocking: with a delay set, the greeting is scheduled on
+        # a timer and this loop goes straight back to waiting, so the
+        # next watch / sustained-motion show are unaffected.
+        announcer.wave_detected()
         heartbeat(cfg, state)
 
 

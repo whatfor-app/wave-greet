@@ -28,13 +28,17 @@ class Config:
     # Behaviour
     dry_run: bool = True
     cooldown_seconds: int = 600
+    # Camera is outside the gate, Echo inside: wait this long after the
+    # wave before speaking, so the greeting isn't over before he gets
+    # in. 0 = speak immediately.
+    greeting_delay_seconds: float = 25.0
     watch_window_seconds: float = 8.0
     sample_fps: float = 6.0
     frame_max_width: int = 640        # downscale before Pose (0 = native)
     use_ha_camera_stream: bool = True  # MJPEG stream; snapshots are fallback
     greeting_name: str = "friend"
     greeting_template: str = "Welcome home, {name}. It's {time}."
-    smart_greeting: bool = True       # time-of-day + weather; false = template
+    smart_greeting: bool = True       # time-of-day; weather morning-first only, indoor temp on arrival
     weather_entity: str = ""          # blank = auto-discover first weather.*
     weather_cache_seconds: int = 1800
     # Sustained-motion camera show (brief motion = false positive, ignored).
@@ -63,6 +67,8 @@ class Config:
             out.append("set rtsp_url, or use_ha_camera_proxy + camera_entity")
         if self.cooldown_seconds < 0:
             out.append("cooldown_seconds must be >= 0")
+        if self.greeting_delay_seconds < 0:
+            out.append("greeting_delay_seconds must be >= 0")
         if self.sample_fps <= 0 or self.watch_window_seconds <= 0:
             out.append("sample_fps and watch_window_seconds must be > 0")
         if self.show_camera_media_player:
