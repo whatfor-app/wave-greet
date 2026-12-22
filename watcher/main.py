@@ -102,12 +102,24 @@ def run(cfg: Config) -> int:
     log.info("pose API self-check OK: mediapipe %s solutions.pose available",
              mp_version)
 
+    # Preload pose model now: constructing PoseTracker on the first
+    # motion event ate part of that watch window (live 2026-12-22).
+    try:
+        from .frames import PoseTracker
+        preload_start = time.monotonic()
+        tracker = PoseTracker(max_width=cfg.frame_max_width)
+        warmup_s = tracker.warmup()
+    except Exception as exc:
+        log.error("pose tracker preload FAILED: %s", exc)
+        return 3
+    log.info("pose tracker preloaded in %.1fs (warmup %.1fs)",
+             time.monotonic() - preload_start, warmup_s)
+
     ha = HAClient(cfg.ha_url, cfg.ha_token)
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
              "last_wave": None, "last_greeting": None}
     start_health_server(cfg, state)
-    tracker = None
 
     log.info("WaveGreet up. dry_run=%s person_sensor=%s cooldown=%ss",
              cfg.dry_run, cfg.person_sensor_entity, cfg.cooldown_seconds)
@@ -122,9 +134,7 @@ def run(cfg: Config) -> int:
         state["status"] = "watching"
         heartbeat(cfg, state)
         try:
-            from .frames import PoseTracker, collect_samples
-            if tracker is None:
-                tracker = PoseTracker()  # first event pays the import cost
+            from .frames import collect_samples
             left, right, early = collect_samples(
                 cfg, ha, tracker,
                 early_check=lambda l, r: detect_wave_early(l, r, cfg.wave))

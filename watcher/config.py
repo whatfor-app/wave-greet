@@ -28,8 +28,10 @@ class Config:
     # Behaviour
     dry_run: bool = True
     cooldown_seconds: int = 600
-    watch_window_seconds: float = 6.0
+    watch_window_seconds: float = 8.0
     sample_fps: float = 6.0
+    frame_max_width: int = 640        # downscale before Pose (0 = native)
+    use_ha_camera_stream: bool = True  # MJPEG stream; snapshots are fallback
     greeting_name: str = "friend"
     greeting_template: str = "Welcome home, {name}. It's {time}."
     health_port: int = 8765

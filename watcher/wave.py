@@ -28,7 +28,7 @@ class WaveConfig:
     min_amplitude: float = 0.04     # min x travel per swing (fraction of width)
     min_raised_fraction: float = 0.6  # fraction of samples that must be raised
     min_visibility: float = 0.5
-    smoothing: int = 3              # moving-average window for wrist_x
+    smoothing: int = 2  # low-fps friendly (live starvation fix)              # moving-average window for wrist_x
 
 
 @dataclass

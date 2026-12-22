@@ -62,6 +62,20 @@ class HAClient:
         except (urllib.error.URLError, TimeoutError) as exc:
             raise HAError(f"camera snapshot failed: {exc}") from exc
 
+    def camera_stream(self, camera_entity: str):
+        """Open HA's MJPEG stream for a camera entity. Returns the raw
+        response (caller reads chunks and closes it). Per-frame
+        camera_proxy snapshots proved ~1.5-2s each live (2026-12-22),
+        starving pose to 3-4 samples per watch; the stream delivers
+        continuous frames instead."""
+        req = urllib.request.Request(
+            f"{self.base}/api/camera_proxy_stream/{camera_entity}",
+            headers={"Authorization": f"Bearer {self.token}"})
+        try:
+            return urllib.request.urlopen(req, timeout=self.timeout)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise HAError(f"camera stream failed: {exc}") from exc
+
     def wait_for_person(self, entity_id: str, on_state: str,
                         poll_interval: float = 2.0) -> None:
         """Block until the person sensor turns on. Websocket first (instant,
