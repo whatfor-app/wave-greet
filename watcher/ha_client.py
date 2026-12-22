@@ -1,0 +1,118 @@
+"""Minimal Home Assistant client: REST for states/services, websocket for
+state_changed events, polling fallback. Local network only; token from config.
+Uses stdlib HTTP so the only extra dependency is websocket-client (optional
+at runtime — polling works without it)."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+import urllib.error
+import urllib.request
+
+log = logging.getLogger("wave-greet.ha")
+
+
+class HAError(RuntimeError):
+    pass
+
+
+class HAClient:
+    def __init__(self, base_url: str, token: str, timeout: float = 10.0):
+        self.base = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+
+    def _request(self, method: str, path: str, payload: dict | None = None):
+        req = urllib.request.Request(
+            self.base + path,
+            method=method,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"Authorization": f"Bearer {self.token}",
+                     "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = resp.read()
+                return json.loads(body) if body else {}
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise HAError(f"{method} {path} failed: {exc}") from exc
+
+    def get_state(self, entity_id: str) -> str | None:
+        data = self._request("GET", f"/api/states/{entity_id}")
+        return data.get("state")
+
+    def call_service(self, domain: str, service: str, data: dict) -> None:
+        self._request("POST", f"/api/services/{domain}/{service}", data)
+
+    def speak(self, notify_entity: str, message: str) -> None:
+        """Alexa Media Player: notify.alexa_media_* with type=tts.
+        Entity 'notify.alexa_media_echo_dot' -> service 'alexa_media_echo_dot'."""
+        service = notify_entity.split(".", 1)[1] if "." in notify_entity else notify_entity
+        self.call_service("notify", service,
+                          {"message": message, "data": {"type": "tts"}})
+
+    def camera_snapshot(self, camera_entity: str) -> bytes:
+        req = urllib.request.Request(
+            f"{self.base}/api/camera_proxy/{camera_entity}",
+            headers={"Authorization": f"Bearer {self.token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.read()
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise HAError(f"camera snapshot failed: {exc}") from exc
+
+    def wait_for_person(self, entity_id: str, on_state: str,
+                        poll_interval: float = 2.0) -> None:
+        """Block until the person sensor turns on. Websocket first (instant,
+        near-zero idle CPU), polling fallback with reconnect backoff."""
+        while True:
+            try:
+                self._wait_websocket(entity_id, on_state)
+                return
+            except Exception as exc:  # websocket lib missing / HA restarted
+                log.warning("websocket wait failed (%s); polling fallback", exc)
+            try:
+                if self._wait_polling(entity_id, on_state, poll_interval):
+                    return
+            except HAError as exc:
+                log.warning("polling failed (%s); retrying in 15s", exc)
+                time.sleep(15)
+
+    def _wait_polling(self, entity_id: str, on_state: str, interval: float) -> bool:
+        previous = self.get_state(entity_id)
+        while True:
+            time.sleep(interval)
+            state = self.get_state(entity_id)
+            if state == on_state and previous != on_state:
+                return True
+            previous = state
+
+    def _wait_websocket(self, entity_id: str, on_state: str) -> None:
+        import websocket  # websocket-client; optional dependency
+
+        ws_url = self.base.replace("http://", "ws://").replace("https://", "wss://")
+        ws = websocket.create_connection(f"{ws_url}/api/websocket", timeout=30)
+        try:
+            ws.recv()  # auth_required
+            ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+            auth = json.loads(ws.recv())
+            if auth.get("type") != "auth_ok":
+                raise HAError(f"HA websocket auth failed: {auth.get('type')}")
+            ws.send(json.dumps({"id": 1, "type": "subscribe_events",
+                                "event_type": "state_changed"}))
+            log.info("subscribed to HA state_changed for %s", entity_id)
+            while True:
+                msg = json.loads(ws.recv())
+                event = (msg.get("event") or {}).get("data") or {}
+                if event.get("entity_id") != entity_id:
+                    continue
+                new = (event.get("new_state") or {}).get("state")
+                old = (event.get("old_state") or {}).get("state")
+                if new == on_state and old != on_state:
+                    return
+        finally:
+            try:
+                ws.close()
+            except Exception:
+                pass

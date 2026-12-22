@@ -1,0 +1,1 @@
+"""WaveGreet watcher package."""
