@@ -105,3 +105,20 @@
 - NOT verified on NAS: HA MJPEG stream fps/latency for this camera,
   pose ms on the NAS CPU, Docker build. The `watch stats:` log line is
   the evidence to check first after updating.
+
+## Alexa notify 400 fix (live bug 2026-12-22 21:40 IST)
+- Live evidence: dry-run off, TZ correct, wave detected in 2.4 s
+  (`is_wave=True`, 6.2 effective fps), then `Alexa speak failed:
+  POST /api/services/notify/<device>_announce failed: HTTP 400`.
+- Root cause: modern HA notify entities (`notify.<device>_announce`)
+  are targets, not services. Correct call is `notify.send_message`
+  with `{"entity_id": <notify entity>, "message": ...}`.
+- Fix: `speak()` tries `notify.send_message` first, falls back to the
+  legacy per-device service with `data.type=announce`, then `tts`.
+  HTTP errors now include HA's response body (truncated to 500 chars,
+  token redacted) so future 400s are diagnosable from logs alone.
+- Tests: 40/40 (5 new in tests/test_speak.py: send_message payload
+  shape, announce fallback, tts fallback, all-fail error, error-body
+  truncation/redaction).
+- NOT yet verified on NAS/Alexa until the updated image is pulled and
+  a live wave produces speech.

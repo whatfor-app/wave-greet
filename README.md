@@ -140,3 +140,11 @@ token in HA profile → Security if you want it fully gone.
 ## Future gestures (not in v1)
 Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
 AirHarp-style controls. Wave first, prove it on your camera, then cook.
+
+## Alexa speech call
+Modern notify entities (e.g. `notify.<device>_announce`) are spoken to
+via the `notify.send_message` service with the entity as target — they
+are not services themselves. WaveGreet tries that first and falls back
+to the legacy per-device notify service (`data.type` announce, then
+tts) for older Alexa Media Player setups. Set the container `TZ`
+(e.g. `Asia/Kolkata`) so the greeting time is local, not UTC.
