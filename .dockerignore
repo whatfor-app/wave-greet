@@ -1,0 +1,14 @@
+.git
+.github
+.env
+config.yaml
+__pycache__
+*.pyc
+tests
+ha
+*.md
+*.zip
+.dockerignore
+docker-compose.yml
+config.example.yaml
+.env.example

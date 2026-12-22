@@ -1,0 +1,31 @@
+# Copy to config.yaml and fill in. Keep the token in .env instead if you
+# prefer (HA_TOKEN=...); env wins over this file. Never commit real values.
+
+ha_url: "http://127.0.0.1:8123"        # HA on the same NAS; else its LAN IP
+ha_token: "CHANGE_ME"                  # long-lived token, see ha/SETUP.md
+person_sensor_entity: "binary_sensor.CHANGE_ME"   # Tapo person detection
+alexa_notify_entity: "notify.CHANGE_ME"           # Alexa Media Player notify
+
+# Optional: only greet if this entity is in the required state.
+# presence_entity: "person.you"
+# presence_required_state: "home"
+
+# Camera frames — pick ONE:
+rtsp_url: ""                           # rtsp://user:pass@192.168.1.50:554/stream1
+# use_ha_camera_proxy: true            # or let HA serve snapshots:
+# camera_entity: "camera.CHANGE_ME"
+
+dry_run: true                          # START HERE: logs, never speaks
+cooldown_seconds: 600                  # 10 min between greetings
+watch_window_seconds: 6
+sample_fps: 6
+greeting_name: "friend"
+greeting_template: "Welcome home, {name}. It's {time}."
+
+wave:
+  raised_margin: 0.05
+  min_reversals: 2
+  min_amplitude: 0.04
+  min_raised_fraction: 0.6
+  min_visibility: 0.5
+  smoothing: 3

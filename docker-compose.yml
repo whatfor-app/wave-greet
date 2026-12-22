@@ -1,0 +1,26 @@
+# Terminal/build-from-source route: run `docker compose up -d --build` in this
+# folder on the NAS. For the CasaOS tap route (prebuilt GHCR image, env-only
+# config), see README "Install — CasaOS tap route".
+# (HA at 127.0.0.1:8123 if HA also runs on this NAS). Nothing is exposed
+# to the internet; the health port binds to 127.0.0.1 only.
+services:
+  wave-greet:
+    build: .
+    container_name: wave-greet
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      WAVE_GREET_CONFIG: /config/config.yaml
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+    # Gentle on a small NAS: idle is near-zero, active bursts
+    # are capped. Raise only if logs show frame starvation.
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

@@ -1,0 +1,128 @@
+# WaveGreet 👋🔊
+
+Wave at your Tapo camera → Alexa greets you by name.
+
+The wave is a secret handshake: nobody waves at a camera unless they know
+the trick, so a wave means "it's me" — no face recognition anywhere.
+Home Assistant is thin glue only (person event in, Alexa speech out);
+everything runs locally on your NAS, HA stays unreachable from outside
+exactly as you have it.
+
+## How it works
+1. Tapo detects a person → HA sensor flips on.
+2. Watcher (this package, one small container) wakes, grabs ~6 seconds of
+   frames at 6 fps from the Tapo RTSP stream (or HA camera snapshots).
+3. MediaPipe Pose (lite, CPU) tracks your wrist; raised above shoulder +
+   side-to-side oscillation = wave.
+4. Wave → HA tells Alexa Media Player to speak the greeting.
+   10-minute cooldown: one wave, one greeting.
+5. No wave → nothing. Visitor, delivery, you walking past: silence.
+
+Idle cost is near-zero (blocked on HA's websocket). It only works for
+~6 seconds after a person event, capped at 512 MB RAM / 1 CPU in compose.
+
+## Install — CasaOS tap route (recommended, no terminal)
+Prerequisite: HA side done once — Tapo person sensor + camera entities,
+Alexa Media Player notify entity, long-lived token (`ha/SETUP.md`).
+
+1. CasaOS → **Apps → Install a customized app** (top-right menu).
+2. Paste this compose, replacing the token and the three `CHANGE_ME`
+   entity IDs with yours:
+   ```yaml
+   services:
+     wave-greet:
+       image: ghcr.io/whatfor-app/wave-greet:latest
+       container_name: wave-greet
+       restart: unless-stopped
+       network_mode: host
+       mem_limit: 512m
+       cpus: 1.0
+       logging:
+         driver: json-file
+         options:
+           max-size: "5m"
+           max-file: "3"
+       environment:
+         HA_TOKEN: "PASTE_YOUR_TOKEN_HERE"
+         WAVE_GREET_HA_URL: "http://127.0.0.1:8123"
+         WAVE_GREET_PERSON_SENSOR_ENTITY: "binary_sensor.CHANGE_ME"
+         WAVE_GREET_ALEXA_NOTIFY_ENTITY: "notify.CHANGE_ME"
+         WAVE_GREET_CAMERA_ENTITY: "camera.CHANGE_ME"
+         WAVE_GREET_USE_HA_CAMERA_PROXY: "true"
+         WAVE_GREET_DRY_RUN: "true"
+         WAVE_GREET_GREETING_NAME: "friend"
+   ```
+   (`WAVE_GREET_HA_URL` assumes HA runs on the same NAS; otherwise use
+   HA's LAN address.)
+3. Tap **Install**. First pull downloads the image (~700 MB–1 GB).
+4. Open the app's **logs** in CasaOS. Walk in front of the camera and
+   wave. You want: `person detected` → `wave check: is_wave=True` →
+   `DRY-RUN would speak...`. Dry-run means Alexa stays silent for now.
+5. Happy? Edit the app in CasaOS, set `WAVE_GREET_DRY_RUN` to `false`,
+   restart the app, wave again — Alexa greets you for real.
+
+Updates later: CasaOS app → update/recreate pulls the newest `:latest`.
+
+## Before you install (read-only headroom check)
+If your NAS runs other services, check headroom first — these commands
+change nothing:
+```bash
+free -h
+docker stats --no-stream
+df -h /
+```
+You want roughly ≥1 GB RAM free. The image is ~700 MB–1 GB on disk
+(MediaPipe + OpenCV wheels); runtime RAM is capped at 512 MB.
+
+## Install — terminal route (build from source, on the NAS)
+1. Copy this folder to the NAS, e.g. `/DATA/AppData/wave-greet/`.
+2. Do the HA side once: `ha/SETUP.md` (find entity IDs, Alexa Media
+   Player, long-lived token).
+3. Configure:
+   ```bash
+   cd /DATA/AppData/wave-greet
+   cp config.example.yaml config.yaml   # fill in entity IDs + RTSP/proxy
+   cp .env.example .env                 # put HA_TOKEN here
+   ```
+4. Validate without starting anything:
+   ```bash
+   docker compose build
+   docker compose run --rm wave-greet python -m watcher.main --check-config
+   ```
+5. Start in **dry-run** (default): it logs "would speak" and never talks.
+   ```bash
+   docker compose up -d
+   docker compose logs -f
+   ```
+   Walk in front of the camera and wave. You want log lines:
+   `person detected` → `wave check: is_wave=True` →
+   `DRY-RUN would speak via notify...: 'Welcome home, friend...'`
+6. Happy? Set `dry_run: false` in `config.yaml`, then
+   `docker compose restart wave-greet`. Wave again. Alexa should greet you.
+
+
+## Tuning if it misbehaves
+- **Misses your wave:** wave bigger/slower, face the camera, check you're
+  lit. Then lower `wave.min_amplitude` to 0.03 or `min_reversals` to 2
+  (already), or raise `watch_window_seconds` to 8.
+- **False greetings:** raise `min_amplitude` to 0.06 / `min_reversals` to 3,
+  or enable the optional `presence_entity` condition.
+- **Logs:** `docker compose logs -f` — every decision is logged with its
+  reason. Health: `curl http://127.0.0.1:8765/health` on the NAS.
+
+## Rollback
+```bash
+docker compose down        # stops WaveGreet completely
+```
+HA, Tapo, Alexa and your other NAS services: untouched. Revoke the `wave-greet`
+token in HA profile → Security if you want it fully gone.
+
+## Safety / privacy
+- No face recognition, no identity templates, no frames stored or sent
+  anywhere. Frames are processed in memory on your NAS and discarded.
+- HA is never exposed; watcher only makes local connections.
+- Token lives in `.env` on the NAS; config ships with placeholders only.
+
+## Future gestures (not in v1)
+Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
+AirHarp-style controls. Wave first, prove it on your camera, then cook.

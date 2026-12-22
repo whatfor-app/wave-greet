@@ -1,0 +1,7 @@
+# Official packages only. MediaPipe Pose lite model is bundled in the wheel;
+# no separate model download at runtime.
+mediapipe>=0.10,<0.11
+opencv-python-headless>=4.8,<5
+numpy>=1.26,<3
+PyYAML>=6.0,<7
+websocket-client>=1.7,<2
