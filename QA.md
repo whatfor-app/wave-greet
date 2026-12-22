@@ -126,14 +126,44 @@
 ## Smart greeting v2
 - watcher/greeting.py: time bands 5-12/12-17/17-22/22-5 with rotating
   variants (never repeats last), weekend pool additions, first-wave-
-  of-day note (morning/afternoon), weather auto-discovery via
-  GET /api/states (first usable weather.*), 30-min cache, 1.5 s fetch
-  timeout, fail-silent (greeting always speaks), <=25 spoken words.
-  WAVE_GREET_SMART_GREETING=false = old template, no weather fetch.
-- Tests: 53/53 (13 new in tests/test_greeting.py: band boundaries,
-  phrasing, no-repeat rotation, weather parse/discover/cache/override/
-  fail-silent/no-entity, smart-off, first-of-day, weekend, env vars).
-- NOT yet verified live on NAS/HA weather until image is pulled.
+  of-day note (morning/afternoon), <=25 spoken words.
+  WAVE_GREET_SMART_GREETING=false = old template, no HA fetch.
+- Context fix (camera is outside; wave = arriving home): outside
+  weather clause only on first wave of a morning; afternoon/evening/
+  night arrival greetings never mention outside weather, instead
+  indoor temperature from first usable climate.* current_temperature
+  if present (fail silent, never invented). Weather + climate come
+  from one GET /api/states, 30-min cache, 1.5 s fetch timeout.
+- Tests: 98/98 full suite (19 in tests/test_greeting.py incl. 6 new
+  arrival-context: evening/afternoon/night no outside weather +
+  indoor clause, morning first-wave weather, morning second-wave no
+  weather, indoor parse/discover, no-climate no clause).
+- NOT yet verified live on NAS/HA until image is pulled.
+
+## Greeting delay (gate outside, Echo inside)
+- Live feedback: greeting spoke on the wave outside the main gate
+  and was over before he opened the gate and got inside.
+- watcher/main.py GreetingAnnouncer: wave accepted -> greeting
+  scheduled on a daemon threading.Timer after
+  WAVE_GREET_GREETING_DELAY_SECONDS (default 25, 0 = immediate
+  synchronous speak as before); main loop returns to waiting at
+  once, sustained-motion show thread unaffected.
+- Semantics: cooldown starts at the wave (when scheduled), so a
+  failed speak still consumes it (no retry spam, as before); a
+  second wave while pending is ignored without touching cooldown
+  (no duplicates queued, even if cooldown < delay or 0); message
+  rendered at speak time so announced time/context is current;
+  speak failure logs + clears pending. Health state gains
+  greeting_pending; dry-run logs "greeting in 25s" then
+  "DRY-RUN would speak...".
+- Tests: 107/107 full suite (9 new in tests/test_greeting_delay.py,
+  fake timer/clock: delay applied + speak on fire, 0 immediate,
+  duplicate during delay = single greeting, cooldown starts at
+  wave, cooldown<delay pending still blocks, duplicate doesn't
+  extend cooldown, dry-run logs, failure clears pending, config
+  default/env/validation).
+- NOT yet verified live: needs image pull, wave at gate, greeting
+  heard inside ~25s later.
 
 ## Sustained-motion camera show
 - watcher/show_camera.py: SustainedMotion state machine on its own

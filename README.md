@@ -146,15 +146,30 @@ token in HA profile → Security if you want it fully gone.
 
 ## Smart greeting (v2, on by default — zero setup)
 The greeting adapts to the time of day (morning/afternoon/evening/night
-phrasings, rotating so it never repeats the last one), adds a short
-weather clause ("It's 24 degrees and clear outside") auto-discovered
-from HA's first `weather.*` entity (cached 30 min, 1.5 s timeout,
-fails silent if HA has no weather), notes the first wave of the day in
-the morning/afternoon, and gets weekend flavour on Sat/Sun. Kept under
+phrasings, rotating so it never repeats the last one), notes the first
+wave of the day in the morning/afternoon, and gets weekend flavour on
+Sat/Sun. Context-aware: the camera is outside the main door, so a wave
+usually means arriving home — outside weather ("It's 24 degrees and
+clear outside", auto-discovered from HA's first `weather.*` entity) is
+only spoken on the first wave of a morning, when you're heading out.
+Arrival greetings instead mention indoor temperature ("It's 26 degrees
+inside") if HA has a `climate.*` entity reporting
+`current_temperature`. Both come from one cached HA states fetch
+(30 min, 1.5 s timeout, fails silent). Kept under
 ~25 spoken words. Optional env vars (none required):
 `WAVE_GREET_SMART_GREETING=false` restores the plain
 `greeting_template`; `WAVE_GREET_WEATHER_ENTITY=weather.x` picks a
 specific weather entity instead of auto-discovery.
+
+The greeting is also delayed: the camera is outside the gate and the
+Echo is inside, so speaking the instant you wave means it's over
+before you get in. `WAVE_GREET_GREETING_DELAY_SECONDS` (default 25,
+0 = immediate) schedules the greeting on a timer after the wave —
+the watcher keeps working meanwhile (next watch, camera show), a
+second wave during the delay doesn't queue a duplicate, and the
+10-minute cooldown starts at the wave. The message is rendered when
+spoken, so the time it announces is the time you hear it. Dry-run
+logs `greeting in 25s` then the usual `DRY-RUN would speak...`.
 
 ## Sustained-motion camera show (optional, off by default)
 Brief motion at the door is usually a false positive; motion that stays

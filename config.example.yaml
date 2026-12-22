@@ -17,13 +17,14 @@ rtsp_url: ""                           # rtsp://user:pass@192.168.1.50:554/strea
 
 dry_run: true                          # START HERE: logs, never speaks
 cooldown_seconds: 600                  # 10 min between greetings
+greeting_delay_seconds: 25             # wave outside gate -> speak once inside (0 = immediate)
 watch_window_seconds: 8
 sample_fps: 6
 frame_max_width: 640                   # downscale before Pose (0 = native)
 use_ha_camera_stream: true             # MJPEG stream; snapshots only as fallback
 greeting_name: "friend"
 greeting_template: "Welcome home, {name}. It's {time}."
-smart_greeting: true                   # time-of-day + weather phrasing
+smart_greeting: true                   # time-of-day phrasing; outside weather only on morning first wave, indoor temp on arrival
 # weather_entity: "weather.home"       # blank = auto-discover first weather.*
 
 # Sustained-motion camera show: after 30s continuous motion, show the
