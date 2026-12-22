@@ -373,11 +373,26 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
         seq = 0
         next_sample_at = time.monotonic()
         first_frame = True
+        snapshot_wait_logged = False
         while time.monotonic() < deadline:
             # Stall guard: no new frame for ~2s mid-watch -> snapshots.
-            got = buf.get_newer(seq, min(2.0, deadline - time.monotonic()))
+            # Snapshots themselves take ~2s per HA grab (live 2026-12-22:
+            # stream failed, fallback started, consumer gave up after 2s
+            # before the first snapshot landed -> 0 samples). So on the
+            # snapshot source, wait for the producer until the deadline
+            # instead of breaking; it logs each fetch failure itself.
+            stall_timeout = (deadline - time.monotonic()
+                             if source == "snapshot" else 2.0)
+            got = buf.get_newer(
+                seq, min(stall_timeout, deadline - time.monotonic()))
             if got is None:
                 if time.monotonic() >= deadline:
+                    if source == "snapshot" and stats.attempted == 0:
+                        log.warning(
+                            "snapshot fallback produced no frame before "
+                            "the watch deadline (HA snapshot grab slower "
+                            "than the remaining window, or failing — see "
+                            "'snapshot fetch failed' lines above)")
                     break
                 if source != "snapshot":
                     log.warning("capture stalled (%s); falling back to "
@@ -393,8 +408,11 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
                     start_producer(_snapshot_producer, ha, cfg.camera_entity,
                                    buf, stop, interval)
                     continue
-                log.warning("capture stopped: %s", buf.error or "stalled")
-                break
+                if not snapshot_wait_logged:
+                    log.warning("waiting on snapshot producer: %s",
+                                buf.error or "no snapshot yet")
+                    snapshot_wait_logged = True
+                continue
             seq, item, frame_ts, fetch_ms = got
             if first_frame:
                 # Watch window counts from first frame, not stream setup.

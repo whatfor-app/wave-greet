@@ -23,10 +23,14 @@ class Sample:
 
 @dataclass
 class WaveConfig:
-    raised_margin: float = 0.05     # wrist must be this far above shoulder
+    # Defaults loosened 2026-12-22 after live logs: a real wave scored
+    # raised=0.44 (rejected) and the next only fired at the full 8s
+    # (raised=0.67). At his camera angle the wrist hovers just above the
+    # shoulder line, so a 0.05 margin + 0.6 fraction made him wave a lot.
+    raised_margin: float = 0.02     # wrist must be this far above shoulder
     min_reversals: int = 2          # direction changes in x
-    min_amplitude: float = 0.04     # min x travel per swing (fraction of width)
-    min_raised_fraction: float = 0.6  # fraction of samples that must be raised
+    min_amplitude: float = 0.03     # min x travel per swing (fraction of width)
+    min_raised_fraction: float = 0.5  # fraction of segment samples raised
     min_visibility: float = 0.5
     smoothing: int = 2  # low-fps friendly (live starvation fix)              # moving-average window for wrist_x
 
@@ -97,26 +101,73 @@ def count_reversals(xs: list[float], min_amplitude: float) -> tuple[int, float]:
     return reversals, max_amp
 
 
+def _is_raised(s: Sample, cfg: WaveConfig) -> bool:
+    return s.wrist_y < s.shoulder_y - cfg.raised_margin
+
+
+def _evaluate_segment(segment: list[Sample], cfg: WaveConfig) -> WaveResult:
+    raised_fraction = (sum(1 for s in segment if _is_raised(s, cfg))
+                       / len(segment))
+    xs = _smooth([s.wrist_x for s in segment], cfg.smoothing)
+    reversals, max_amp = count_reversals(xs, cfg.min_amplitude)
+    if raised_fraction < cfg.min_raised_fraction:
+        return WaveResult(False, reversals=reversals,
+                          raised_fraction=raised_fraction,
+                          max_amplitude=max_amp,
+                          reason="wrist not raised above shoulder")
+    if reversals < cfg.min_reversals:
+        return WaveResult(False, reversals=reversals,
+                          raised_fraction=raised_fraction,
+                          max_amplitude=max_amp,
+                          reason=f"only {reversals} reversal(s), "
+                                 f"need {cfg.min_reversals}")
+    return WaveResult(True, reversals=reversals,
+                      raised_fraction=raised_fraction,
+                      max_amplitude=max_amp, reason="wave detected")
+
+
 def detect_wave(samples: list[Sample], cfg: WaveConfig | None = None) -> WaveResult:
+    """Detect a wave anywhere in the samples.
+
+    Evaluates candidate segments, not just the whole window: hand-down
+    walk-in samples (or an earlier brief raise) must not dilute the
+    raised fraction of the actual wave. Candidates are the full window,
+    suffixes starting where the hand rises, and trailing 2.5/3.5/5s
+    suffixes. Any segment passing raised-fraction + reversals is a wave.
+    False-positive guard is unchanged in kind: a segment still needs the
+    wrist raised for >= min_raised_fraction of it AND >= min_reversals
+    swings of >= min_amplitude, so walking arm-swing (below shoulder),
+    raised-static and jitter still fail (see tests)."""
     cfg = cfg or WaveConfig()
     usable = [s for s in samples if s.visibility >= cfg.min_visibility]
     if len(usable) < 5:
         return WaveResult(False, reason=f"too few usable samples ({len(usable)})")
 
-    raised = sum(1 for s in usable if s.wrist_y < s.shoulder_y - cfg.raised_margin)
-    raised_fraction = raised / len(usable)
-    if raised_fraction < cfg.min_raised_fraction:
-        return WaveResult(False, raised_fraction=raised_fraction,
-                          reason="wrist not raised above shoulder")
+    starts = {0}
+    for i, s in enumerate(usable):
+        if _is_raised(s, cfg) and (i == 0 or not _is_raised(usable[i - 1], cfg)):
+            starts.add(i)
+    latest = usable[-1].t
+    for window in (2.5, 3.5, 5.0):
+        for i, s in enumerate(usable):
+            if s.t >= latest - window:
+                starts.add(i)
+                break
 
-    xs = _smooth([s.wrist_x for s in usable], cfg.smoothing)
-    reversals, max_amp = count_reversals(xs, cfg.min_amplitude)
-    if reversals < cfg.min_reversals:
-        return WaveResult(False, reversals=reversals,
-                          raised_fraction=raised_fraction, max_amplitude=max_amp,
-                          reason=f"only {reversals} reversal(s), need {cfg.min_reversals}")
-    return WaveResult(True, reversals=reversals, raised_fraction=raised_fraction,
-                      max_amplitude=max_amp, reason="wave detected")
+    best_negative: WaveResult | None = None
+    for start in sorted(starts):
+        segment = usable[start:]
+        if len(segment) < 5:
+            continue
+        result = _evaluate_segment(segment, cfg)
+        if result.is_wave:
+            return result
+        if (best_negative is None
+                or (result.reversals, result.raised_fraction)
+                > (best_negative.reversals, best_negative.raised_fraction)):
+            best_negative = result
+    return best_negative or WaveResult(
+        False, reason=f"too few usable samples ({len(usable)})")
 
 
 def detect_wave_either_hand(left: list[Sample], right: list[Sample],
@@ -132,25 +183,20 @@ def detect_wave_either_hand(left: list[Sample], right: list[Sample],
 
 def detect_wave_early(left: list[Sample], right: list[Sample],
                       cfg: WaveConfig | None = None,
-                      window_seconds: float = 4.0) -> WaveResult | None:
+                      window_seconds: float = 5.0) -> WaveResult | None:
     """Check the trailing window so a wave can fire the instant its 2nd
-    reversal lands, instead of after the full watch window. Trailing (not
-    whole-window) so hand-down samples from walking in don't dilute the
-    raised fraction. Returns the positive result, else None."""
+    reversal lands, instead of after the full watch window.
+
+    detect_wave() segment-searches inside the window (suffix from where
+    the hand rises, trailing 2.5/3.5/5s), so hand-down walk-in samples
+    no longer dilute the raised fraction and delay the greeting — the
+    live failure on 2026-12-22, where a wave only fired at the full 8s.
+    Returns the positive result, else None."""
     latest = max((s.t for s in left + right), default=None)
     if latest is None:
         return None
     cutoff = latest - window_seconds
-    cfg = cfg or WaveConfig()
-
-    def trim(samples: list[Sample]) -> list[Sample]:
-        # Drop hand-down walk-in samples before the hand first rises;
-        # otherwise they dilute raised_fraction and delay the greeting.
-        window = [s for s in samples if s.t >= cutoff]
-        for i, s in enumerate(window):
-            if s.wrist_y < s.shoulder_y - cfg.raised_margin:
-                return window[i:]
-        return window
-
-    result = detect_wave_either_hand(trim(left), trim(right), cfg)
+    result = detect_wave_either_hand(
+        [s for s in left if s.t >= cutoff],
+        [s for s in right if s.t >= cutoff], cfg)
     return result if result.is_wave else None
