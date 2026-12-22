@@ -30,7 +30,9 @@ from .wave import Sample
 log = logging.getLogger("wave-greet.frames")
 
 # MediaPipe Pose landmark indices
+NOSE = 0
 LEFT_SHOULDER, RIGHT_SHOULDER = 11, 12
+LEFT_ELBOW, RIGHT_ELBOW = 13, 14
 LEFT_WRIST, RIGHT_WRIST = 15, 16
 
 _JPEG_SOI = b"\xff\xd8"
@@ -105,12 +107,14 @@ class PoseTracker:
             return None, None
         lm = result.pose_landmarks.landmark
 
-        def make(wrist: int, shoulder: int) -> Sample:
+        def make(wrist: int, shoulder: int, elbow: int) -> Sample:
             return Sample(t=t, wrist_x=lm[wrist].x, wrist_y=lm[wrist].y,
-                          shoulder_y=lm[shoulder].y,
+                          shoulder_y=lm[shoulder].y, elbow_y=lm[elbow].y,
+                          nose_y=lm[NOSE].y,
                           visibility=getattr(lm[wrist], "visibility", 1.0))
 
-        return make(LEFT_WRIST, LEFT_SHOULDER), make(RIGHT_WRIST, RIGHT_SHOULDER)
+        return (make(LEFT_WRIST, LEFT_SHOULDER, LEFT_ELBOW),
+                make(RIGHT_WRIST, RIGHT_SHOULDER, RIGHT_ELBOW))
 
     def close(self):
         self._pose.close()

@@ -110,6 +110,12 @@ def load_config(path: str | None = None, env: dict | None = None) -> Config:
         env_key = f"WAVE_GREET_{key.upper()}"
         if env_key in env:
             setattr(cfg, key, _coerce(env[env_key], getattr(cfg, key)))
+    # Wave thresholds: WAVE_GREET_WAVE_<FIELD> (e.g. ..._RAISED_MARGIN).
+    # Added after live bent-elbow miss: no env override existed before.
+    for key in list(vars(cfg.wave)):
+        env_key = f"WAVE_GREET_WAVE_{key.upper()}"
+        if env_key in env:
+            setattr(cfg.wave, key, _coerce(env[env_key], getattr(cfg.wave, key)))
     if env.get("HA_TOKEN"):
         cfg.ha_token = env["HA_TOKEN"]
     return cfg

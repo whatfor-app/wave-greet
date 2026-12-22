@@ -151,9 +151,9 @@ def run(cfg: Config) -> int:
             continue
 
         result = early or detect_wave_either_hand(left, right, cfg.wave)
-        log.info("wave check: is_wave=%s reversals=%d raised=%.2f reason=%s",
+        log.info("wave check: is_wave=%s reversals=%d raised=%.2f reason=%s %s",
                  result.is_wave, result.reversals, result.raised_fraction,
-                 result.reason)
+                 result.reason, result.geometry)
         if not result.is_wave:
             continue
         state["last_wave"] = datetime.now().isoformat(timespec="seconds")

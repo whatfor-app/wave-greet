@@ -1,6 +1,7 @@
 """Wave detection from wrist trajectories. Pure logic, no model dependency.
 
-A wave = wrist raised above the shoulder AND horizontal oscillation with
+A wave = wrist raised (above shoulder, OR bent-elbow: wrist well above
+elbow and not far below shoulder) AND horizontal oscillation with
 >= min_reversals direction reversals, each swing covering at least
 min_amplitude (normalised image coordinates, x/y in 0..1, y grows downward).
 
@@ -18,6 +19,8 @@ class Sample:
     wrist_x: float      # 0..1
     wrist_y: float      # 0..1, smaller = higher in frame
     shoulder_y: float   # 0..1
+    elbow_y: float | None = None  # same-side elbow, for bent-elbow waves
+    nose_y: float | None = None   # debug geometry only
     visibility: float = 1.0
 
 
@@ -27,7 +30,15 @@ class WaveConfig:
     # raised=0.44 (rejected) and the next only fired at the full 8s
     # (raised=0.67). At his camera angle the wrist hovers just above the
     # shoulder line, so a 0.05 margin + 0.6 fraction made him wave a lot.
-    raised_margin: float = 0.02     # wrist must be this far above shoulder
+    raised_margin: float = 0.02     # wrist this far above shoulder = raised
+    # Bent-elbow path (live 2026-12-22: reversals=2 but raised=0.00 — a
+    # natural bent-elbow wave at a high/angled door camera never puts
+    # wrist_y above shoulder_y; a straight arm should NOT be required).
+    # Raised also if wrist is well above the elbow (forearm up) and no
+    # more than shoulder_tolerance below the shoulder line. Walking
+    # arm-swing has wrist BELOW elbow, so it still fails.
+    elbow_margin: float = 0.03      # wrist this far above elbow
+    shoulder_tolerance: float = 0.15  # max wrist below shoulder (bent path)
     min_reversals: int = 2          # direction changes in x
     min_amplitude: float = 0.03     # min x travel per swing (fraction of width)
     min_raised_fraction: float = 0.5  # fraction of segment samples raised
@@ -42,6 +53,7 @@ class WaveResult:
     raised_fraction: float = 0.0
     max_amplitude: float = 0.0
     reason: str = ""
+    geometry: str = ""  # debug: best wrist/shoulder/elbow/nose y per hand
 
 
 def _smooth(values: list[float], window: int) -> list[float]:
@@ -102,7 +114,25 @@ def count_reversals(xs: list[float], min_amplitude: float) -> tuple[int, float]:
 
 
 def _is_raised(s: Sample, cfg: WaveConfig) -> bool:
-    return s.wrist_y < s.shoulder_y - cfg.raised_margin
+    if s.wrist_y < s.shoulder_y - cfg.raised_margin:
+        return True  # classic straight-arm raise
+    # Bent-elbow wave: forearm up (wrist well above elbow), wrist around
+    # head/chest height even if image geometry keeps it below shoulder_y.
+    return (s.elbow_y is not None
+            and s.wrist_y <= s.elbow_y - cfg.elbow_margin
+            and s.wrist_y <= s.shoulder_y + cfg.shoulder_tolerance)
+
+
+def _geometry(samples: list[Sample]) -> str:
+    """Best (highest) wrist position + body geometry at that instant."""
+    if not samples:
+        return "geom[none]"
+    best = min(samples, key=lambda s: s.wrist_y)
+    def fmt(v):
+        return "na" if v is None else f"{v:.2f}"
+    return (f"geom[min_wrist_y={best.wrist_y:.2f} "
+            f"shoulder_y={best.shoulder_y:.2f} "
+            f"elbow_y={fmt(best.elbow_y)} nose_y={fmt(best.nose_y)}]")
 
 
 def _evaluate_segment(segment: list[Sample], cfg: WaveConfig) -> WaveResult:
@@ -114,7 +144,7 @@ def _evaluate_segment(segment: list[Sample], cfg: WaveConfig) -> WaveResult:
         return WaveResult(False, reversals=reversals,
                           raised_fraction=raised_fraction,
                           max_amplitude=max_amp,
-                          reason="wrist not raised above shoulder")
+                          reason="wrist not raised (shoulder or bent-elbow)")
     if reversals < cfg.min_reversals:
         return WaveResult(False, reversals=reversals,
                           raised_fraction=raised_fraction,
@@ -135,13 +165,15 @@ def detect_wave(samples: list[Sample], cfg: WaveConfig | None = None) -> WaveRes
     suffixes starting where the hand rises, and trailing 2.5/3.5/5s
     suffixes. Any segment passing raised-fraction + reversals is a wave.
     False-positive guard is unchanged in kind: a segment still needs the
-    wrist raised for >= min_raised_fraction of it AND >= min_reversals
-    swings of >= min_amplitude, so walking arm-swing (below shoulder),
+    wrist raised (shoulder or bent-elbow path) for >= min_raised_fraction
+    of it AND >= min_reversals swings, so walking arm-swing (wrist below elbow),
     raised-static and jitter still fail (see tests)."""
     cfg = cfg or WaveConfig()
     usable = [s for s in samples if s.visibility >= cfg.min_visibility]
+    geom = _geometry(usable)
     if len(usable) < 5:
-        return WaveResult(False, reason=f"too few usable samples ({len(usable)})")
+        return WaveResult(False, reason=f"too few usable samples ({len(usable)})",
+                          geometry=geom)
 
     starts = {0}
     for i, s in enumerate(usable):
@@ -160,6 +192,7 @@ def detect_wave(samples: list[Sample], cfg: WaveConfig | None = None) -> WaveRes
         if len(segment) < 5:
             continue
         result = _evaluate_segment(segment, cfg)
+        result.geometry = geom
         if result.is_wave:
             return result
         if (best_negative is None
@@ -167,7 +200,8 @@ def detect_wave(samples: list[Sample], cfg: WaveConfig | None = None) -> WaveRes
                 > (best_negative.reversals, best_negative.raised_fraction)):
             best_negative = result
     return best_negative or WaveResult(
-        False, reason=f"too few usable samples ({len(usable)})")
+        False, reason=f"too few usable samples ({len(usable)})",
+        geometry=geom)
 
 
 def detect_wave_either_hand(left: list[Sample], right: list[Sample],
@@ -175,10 +209,14 @@ def detect_wave_either_hand(left: list[Sample], right: list[Sample],
     """Wave with either hand counts. Returns the first positive, else the
     more informative negative."""
     results = [detect_wave(left, cfg), detect_wave(right, cfg)]
+    combined = f"L{results[0].geometry} R{results[1].geometry}"
     for r in results:
         if r.is_wave:
+            r.geometry = combined
             return r
-    return max(results, key=lambda r: (r.reversals, r.raised_fraction))
+    best = max(results, key=lambda r: (r.reversals, r.raised_fraction))
+    best.geometry = combined
+    return best
 
 
 def detect_wave_early(left: list[Sample], right: list[Sample],
