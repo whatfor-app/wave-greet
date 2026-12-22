@@ -1,3 +1,42 @@
+# WaveGreet QA — v1.1.1 (prepared locally 2026-12-22, NOT published)
+
+## v1.1.1 — live bug fix: mediapipe solutions API removed
+- **Bug (NAS logs 2026-12-22 ~20:04 IST):** motion trigger worked
+  ("person detected; watching 6s") but tracking crashed instantly:
+  `module 'mediapipe' has no attribute 'solutions'`. Root cause:
+  `mediapipe>=0.10,<0.11` range pin pulled 0.10.35; legacy
+  `mp.solutions` was removed in 0.10.30 (verified: 0.10.30 wheel has
+  zero `solutions` entries; 0.10.21 cp311 wheel has
+  `mediapipe/python/solutions/pose.py`).
+- **Fix:** exact pins for ALL requirements — `mediapipe==0.10.21`
+  (last 0.10.x with solutions.pose), `numpy==1.26.4` (mediapipe 0.10.21
+  requires numpy<2), `opencv-contrib-python==4.10.0.84` (pinned
+  directly; it's mediapipe's own dependency, single cv2),
+  `PyYAML==6.0.2`, `websocket-client==1.8.0`. Dockerfile also bakes
+  the Pose lite model at build time (first `Pose()` otherwise tries a
+  runtime download into root-owned site-packages) and fails the build
+  if the solutions API is absent. Chose pin over Tasks
+  PoseLandmarker migration: smallest change, same landmarks/thresholds,
+  verifiable here; migration is a later, separately-tested step.
+- **Startup self-check:** container now imports mediapipe at start,
+  logs `pose API self-check OK: mediapipe <version> ...`, and exits
+  fail-fast if the API is missing — never again a silent crash on
+  first motion. Import-only, no model load at startup.
+- Unit tests: **24/24 pass** (22 + 2 pose_api_check regression tests).
+
+# WaveGreet QA — v1.1
+
+## v1.1 changes (from first live install, same evening)
+- **Early wave exit:** wave is checked every frame on a trailing window;
+  greeting fires the instant the 2nd reversal lands (~2 s wave) instead of
+  after the full 6 s watch. Hand-down walk-in samples are trimmed so they
+  don't dilute the raised fraction.
+- **Websocket keepalive:** 20 s ping loop. v1 idled out live and dropped
+  to 2 s polling; v1.1 stays subscribed so person events arrive instantly.
+- Unit tests: **22/22 pass** (18 v1 + 4 new: early fire, no static fire,
+  empty, idle-timeout ping). Not yet device/NAS-verified; publishing the
+  image update needs the owner's yes, then CasaOS update/reinstall.
+
 # WaveGreet QA — v1
 
 ## Results (run here, 2026-12-22)

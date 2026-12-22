@@ -1,7 +1,14 @@
-# Official packages only. MediaPipe Pose lite model is bundled in the wheel;
-# no separate model download at runtime.
-mediapipe>=0.10,<0.11
-opencv-python-headless>=4.8,<5
-numpy>=1.26,<3
-PyYAML>=6.0,<7
-websocket-client>=1.7,<2
+# Official packages only. ALL exact pins: a range pin on mediapipe
+# (>=0.10,<0.11) pulled 0.10.35, which removed the legacy solutions API,
+# and tracking crashed live on 2026-12-22. Never unpin without testing
+# PoseTracker against the new version first.
+# mediapipe 0.10.21 = last 0.10.x with mp.solutions.pose (removed in
+# 0.10.30); Pose lite model is bundled in the wheel, no runtime download.
+# numpy<2 is required by mediapipe 0.10.21.
+mediapipe==0.10.21
+# mediapipe depends on opencv-contrib-python; pin it directly (single cv2,
+# no headless/contrib duplicate) so the transitive version can't drift.
+opencv-contrib-python==4.10.0.84
+numpy==1.26.4
+PyYAML==6.0.2
+websocket-client==1.8.0

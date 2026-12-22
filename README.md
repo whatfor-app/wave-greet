@@ -21,6 +21,13 @@ exactly as you have it.
 Idle cost is near-zero (blocked on HA's websocket). It only works for
 ~6 seconds after a person event, capped at 512 MB RAM / 1 CPU in compose.
 
+> **Dependency pins are exact on purpose.** `mediapipe==0.10.21` is the
+> last 0.10.x with the legacy `mp.solutions.pose` API (removed in
+> 0.10.30; a range pin pulling 0.10.35 crashed tracking live on
+> 2026-12-22). The container self-checks the pose API at startup and
+> logs the mediapipe version. Don't unpin without testing PoseTracker
+> against the new version first.
+
 ## Install — CasaOS tap route (recommended, no terminal)
 Prerequisite: HA side done once — Tapo person sensor + camera entities,
 Alexa Media Player notify entity, long-lived token (`ha/SETUP.md`).
