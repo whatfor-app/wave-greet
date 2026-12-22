@@ -165,3 +165,29 @@
 - NOT yet verified live: needs the media_player env var set in
   CasaOS, old instant-motion Alexa routine disabled, then someone
   standing at the door >30s.
+
+## Wave-latency tuning (live 2026-12-22 22:07-22:08 IST)
+- Live: 8.0s watch, 41 samples, is_wave=False raised=0.44 "wrist not
+  raised"; next watch fired only at full 8.1s (reversals=3
+  raised=0.67); then stream stall -> snapshot fallback 0 samples.
+  User had to wave a lot / wait long. Not intentional.
+- Diagnosis: (1) raised gate too strict for the camera angle —
+  wrist hovers just above the shoulder line, so margin 0.05 +
+  fraction 0.6 rejected/delayed real waves; (2) raised fraction was
+  computed over the whole segment, so hand-down walk-in samples
+  diluted it; (3) snapshot fallback bug: consumer stall guard was
+  2s but an HA snapshot grab takes ~2s, so it gave up before the
+  first fallback frame landed.
+- Fix: defaults raised_margin 0.05->0.02, min_raised_fraction
+  0.6->0.5, min_amplitude 0.04->0.03 (min_reversals stays 2).
+  detect_wave now segment-searches (full window, suffixes from
+  hand-rise, trailing 2.5/3.5/5s); early check uses trailing 5s.
+  Snapshot source waits for its producer until the watch deadline
+  and logs explicitly if no frame arrives in time.
+- Tests: 7 new in tests/test_wave_latency.py (hand-down 4s then
+  wave fires at 5.33s in simulation, partial-raise raised=0.44
+  shape detected / old defaults reject it, raised-static false,
+  walking swing false, jitter false, defaults pinned, slow 2.5s
+  snapshot fallback produces samples). Existing walking/static/
+  jitter/barely-raised tests still pass.
+- NOT yet verified live; ships in the next tag after smart/show.

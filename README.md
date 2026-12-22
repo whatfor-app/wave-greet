@@ -112,11 +112,16 @@ You want roughly ≥1 GB RAM free. The image is ~700 MB–1 GB on disk
 
 
 ## Tuning if it misbehaves
-- **Misses your wave:** wave bigger/slower, face the camera, check you're
-  lit. Then lower `wave.min_amplitude` to 0.03 or `min_reversals` to 2
-  (already), or raise `watch_window_seconds` to 8.
-- **False greetings:** raise `min_amplitude` to 0.06 / `min_reversals` to 3,
-  or enable the optional `presence_entity` condition.
+- **Misses your wave / slow to greet:** defaults are already loosened
+  for a high camera angle (`raised_margin: 0.02`,
+  `min_raised_fraction: 0.5`, `min_amplitude: 0.03`) and detection
+  segment-searches the watch, so hand-down walk-in time doesn't delay
+  the greeting. Wave with your hand clearly above shoulder height,
+  face the camera, check you're lit. Still missing? Lower
+  `min_amplitude` to 0.02.
+- **False greetings:** raise `min_amplitude` to 0.05 / `min_reversals`
+  to 3 / `min_raised_fraction` to 0.6, or enable the optional
+  `presence_entity` condition.
 - **Logs:** `docker compose logs -f` — every decision is logged with its
   reason, plus a `watch stats:` line per watch (source, frames received/
   attempted/dropped, avg fetch/decode/pose ms, frame size, effective fps).
