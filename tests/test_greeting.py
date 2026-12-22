@@ -3,11 +3,14 @@ import unittest
 from datetime import datetime, timedelta
 
 from watcher.config import Config, load_config
-from watcher.greeting import (SmartGreeter, band_for_hour, find_weather_state,
+from watcher.greeting import (SmartGreeter, band_for_hour, find_climate_state,
+                              find_weather_state, indoor_clause,
                               weather_clause)
 
 WEATHER = {"entity_id": "weather.home", "state": "sunny",
            "attributes": {"temperature": 24.4, "temperature_unit": "°C"}}
+CLIMATE = {"entity_id": "climate.living_room", "state": "cool",
+           "attributes": {"current_temperature": 26.2}}
 
 
 class FakeHA:
@@ -96,19 +99,20 @@ class TestWeather(unittest.TestCase):
         now = [1000.0]
         g = SmartGreeter(Config(), ha, rng=random.Random(1),
                          clock=lambda: now[0])
-        msg = g.greet(datetime(2026, 12, 22, 19, 30))
+        msg = g.greet(datetime(2026, 12, 22, 8, 30))
         self.assertIn("24 degrees and sunny outside", msg)
-        g.greet(datetime(2026, 12, 22, 19, 45))
+        g.greet(datetime(2026, 12, 22, 8, 45))
         self.assertEqual(ha.calls, 1)          # cached 30 min
         now[0] += 1801
-        g.greet(datetime(2026, 12, 22, 20, 30))
+        g.greet(datetime(2026, 12, 23, 8, 30))
         self.assertEqual(ha.calls, 2)          # cache expired
         self.assertTrue(all(t and t <= 2 for t in ha.timeouts))
 
     def test_override_entity(self):
-        ha = FakeHA()
+        custom = dict(WEATHER, entity_id="weather.custom")
+        ha = FakeHA(states=[custom])
         g = greeter(ha, weather_entity="weather.custom")
-        self.assertIn("sunny", g.greet(datetime(2026, 12, 22, 19, 0)))
+        self.assertIn("sunny", g.greet(datetime(2026, 12, 22, 8, 0)))
         self.assertEqual(ha.calls, 1)
 
     def test_fail_silent(self):
@@ -121,6 +125,59 @@ class TestWeather(unittest.TestCase):
         g = greeter(FakeHA(states=[{"entity_id": "light.x", "state": "on",
                                     "attributes": {}}]))
         self.assertNotIn("degrees", g.greet(datetime(2026, 12, 22, 19, 0)))
+
+
+class TestArrivalContext(unittest.TestCase):
+    """Camera is outside: arrival greetings must not report outside
+    weather; morning first wave (leaving) may. Indoor temp instead."""
+
+    def test_evening_arrival_no_outside_weather(self):
+        g = greeter(FakeHA(states=[WEATHER, CLIMATE]))
+        msg = g.greet(datetime(2026, 12, 22, 19, 30))
+        self.assertNotIn("outside", msg)
+        self.assertNotIn("sunny", msg)
+        self.assertIn("26 degrees inside", msg)
+
+    def test_afternoon_and_night_arrival_no_outside_weather(self):
+        for hour in (14, 23):
+            g = greeter(FakeHA(states=[WEATHER, CLIMATE]))
+            msg = g.greet(datetime(2026, 12, 22, hour, 0))
+            self.assertNotIn("outside", msg, hour)
+            self.assertIn("26 degrees inside", msg, hour)
+
+    def test_morning_first_wave_includes_weather(self):
+        g = greeter(FakeHA(states=[WEATHER, CLIMATE]))
+        msg = g.greet(datetime(2026, 12, 22, 8, 0))
+        self.assertIn("First wave of the day", msg)
+        self.assertIn("24 degrees and sunny outside", msg)
+        self.assertNotIn("inside", msg)
+
+    def test_morning_second_wave_no_weather(self):
+        g = greeter(FakeHA(states=[WEATHER, CLIMATE]))
+        g.greet(datetime(2026, 12, 22, 8, 0))
+        msg = g.greet(datetime(2026, 12, 22, 9, 0))
+        self.assertNotIn("outside", msg)
+        self.assertIn("26 degrees inside", msg)
+
+    def test_indoor_clause_parse_and_discover(self):
+        self.assertEqual(indoor_clause(CLIMATE), "26 degrees inside")
+        self.assertIsNone(indoor_clause(
+            {"state": "unavailable",
+             "attributes": {"current_temperature": 26}}))
+        self.assertIsNone(indoor_clause(
+            {"state": "cool", "attributes": {}}))
+        self.assertIsNone(indoor_clause(None))
+        found = find_climate_state([
+            {"entity_id": "climate.broken", "state": "unavailable",
+             "attributes": {"current_temperature": 20}}, CLIMATE])
+        self.assertEqual(found["entity_id"], "climate.living_room")
+        self.assertIsNone(find_climate_state([WEATHER]))
+
+    def test_no_climate_no_indoor_clause(self):
+        g = greeter(FakeHA(states=[WEATHER]))
+        msg = g.greet(datetime(2026, 12, 22, 19, 30))
+        self.assertNotIn("inside", msg)
+        self.assertNotIn("degrees", msg)
 
 
 class TestSmartOffAndExtras(unittest.TestCase):
