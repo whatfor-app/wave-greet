@@ -29,8 +29,12 @@ needed for this.
    `notify.alexa_media_echo_dot`. That notify entity is what goes in
    `alexa_notify_entity`.
 5. Test it before WaveGreet: HA → Developer Tools → Services →
-   `notify.alexa_media_echo_dot`, message `Testing WaveGreet`,
-   data `{"type": "tts"}` → Call Service. She should speak.
+   `notify.send_message`, target your notify entity, message
+   `Testing WaveGreet` → Call Service. She should speak. (Modern
+   notify entities like `notify.<device>_announce` are targets of
+   `notify.send_message`, not services; calling them directly
+   returns HTTP 400. WaveGreet falls back to the legacy per-device
+   service with `data.type` announce/tts for older setups.)
 
 > Honest note: Alexa Media Player is a community integration that mimics
 > the Alexa app; Amazon occasionally changes things and it needs an update
