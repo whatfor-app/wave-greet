@@ -15,8 +15,10 @@ services:
       WAVE_GREET_CONFIG: /config/config.yaml
     volumes:
       - ./config.yaml:/config/config.yaml:ro
-    # Gentle on a small NAS: idle is near-zero, active bursts
-    # are capped. Raise only if logs show frame starvation.
+    # Gentle on a small NAS: idle is near-zero, active bursts are capped.
+    # Keep 1.0 unless watch-stats logs show avg_pose_ms > ~150 (pose is
+    # the bottleneck); then try cpus: 2.0. Frame starvation was fixed by
+    # MJPEG streaming + 640px downscale, not by more CPU.
     mem_limit: 512m
     cpus: 1.0
     logging:

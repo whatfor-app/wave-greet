@@ -12,13 +12,15 @@ alexa_notify_entity: "notify.CHANGE_ME"           # Alexa Media Player notify
 
 # Camera frames — pick ONE:
 rtsp_url: ""                           # rtsp://user:pass@192.168.1.50:554/stream1
-# use_ha_camera_proxy: true            # or let HA serve snapshots:
+# use_ha_camera_proxy: true            # or let HA serve the camera stream:
 # camera_entity: "camera.CHANGE_ME"
 
 dry_run: true                          # START HERE: logs, never speaks
 cooldown_seconds: 600                  # 10 min between greetings
-watch_window_seconds: 6
+watch_window_seconds: 8
 sample_fps: 6
+frame_max_width: 640                   # downscale before Pose (0 = native)
+use_ha_camera_stream: true             # MJPEG stream; snapshots only as fallback
 greeting_name: "friend"
 greeting_template: "Welcome home, {name}. It's {time}."
 
@@ -28,4 +30,4 @@ wave:
   min_amplitude: 0.04
   min_raised_fraction: 0.6
   min_visibility: 0.5
-  smoothing: 3
+  smoothing: 2

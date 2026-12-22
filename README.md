@@ -10,8 +10,11 @@ exactly as you have it.
 
 ## How it works
 1. Tapo detects a person → HA sensor flips on.
-2. Watcher (this package, one small container) wakes, grabs ~6 seconds of
-   frames at 6 fps from the Tapo RTSP stream (or HA camera snapshots).
+2. Watcher (this package, one small container) wakes, grabs ~8 seconds of
+   frames at 6 fps from the Tapo RTSP stream or HA's MJPEG camera stream
+   (latest frame only; per-frame HA snapshots proved ~2 s each live and
+   starved pose to 3-4 samples/watch — snapshots are now fallback only).
+   Frames are downscaled to 640px wide before Pose.
 3. MediaPipe Pose (lite, CPU) tracks your wrist; raised above shoulder +
    side-to-side oscillation = wave.
 4. Wave → HA tells Alexa Media Player to speak the greeting.
@@ -19,7 +22,7 @@ exactly as you have it.
 5. No wave → nothing. Visitor, delivery, you walking past: silence.
 
 Idle cost is near-zero (blocked on HA's websocket). It only works for
-~6 seconds after a person event, capped at 512 MB RAM / 1 CPU in compose.
+~8 seconds after a person event, capped at 512 MB RAM / 1 CPU in compose.
 
 > **Dependency pins are exact on purpose.** `mediapipe==0.10.21` is the
 > last 0.10.x with the legacy `mp.solutions.pose` API (removed in
@@ -115,7 +118,11 @@ You want roughly ≥1 GB RAM free. The image is ~700 MB–1 GB on disk
 - **False greetings:** raise `min_amplitude` to 0.06 / `min_reversals` to 3,
   or enable the optional `presence_entity` condition.
 - **Logs:** `docker compose logs -f` — every decision is logged with its
-  reason. Health: `curl http://127.0.0.1:8765/health` on the NAS.
+  reason, plus a `watch stats:` line per watch (source, frames received/
+  attempted/dropped, avg fetch/decode/pose ms, frame size, effective fps).
+  If `effective_fps` < 4, that line says which stage is slow. Keep
+  `cpus: 1.0` unless `avg_pose_ms` > ~150. Health:
+  `curl http://127.0.0.1:8765/health` on the NAS.
 
 ## Rollback
 ```bash

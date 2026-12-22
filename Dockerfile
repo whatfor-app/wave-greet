@@ -19,7 +19,8 @@ COPY watcher/ ./watcher/
 RUN useradd --system --no-create-home wavegreet
 USER wavegreet
 
-ENV WAVE_GREET_CONFIG=/config/config.yaml PYTHONUNBUFFERED=1
+ENV WAVE_GREET_CONFIG=/config/config.yaml PYTHONUNBUFFERED=1 \
+    MPLCONFIGDIR=/tmp
 HEALTHCHECK --interval=60s --timeout=5s --retries=3 \
     CMD curl -fs http://127.0.0.1:8765/health || exit 1
 

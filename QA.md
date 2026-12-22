@@ -80,3 +80,28 @@
   wakes more often). Unknown until entity list is seen.
 - HA install type (OS / Supervised / Container / Core) affects HACS and
   add-on steps in ha/SETUP.md.
+
+## Frame-starvation fix (live bug 2026-12-22 21:10 IST)
+- Live evidence: motion triggered repeatedly, each 6 s watch yielded only
+  3-4 wrist samples, `is_wave=False reason=too few usable samples`.
+  Pose found the person; the serial loop (HA camera_proxy snapshot HTTP
+  grab + full-size decode + Pose) cost ~1.5-2 s/frame.
+- Fix: HA MJPEG stream (`/api/camera_proxy_stream/<entity>`, auth header)
+  via producer thread into a one-slot latest-frame buffer (stale frames
+  dropped, never queued); snapshot fallback on stream failure or ~2 s
+  mid-watch stall; frames downscaled to <=640px before Pose
+  (`frame_max_width`); PoseTracker preloaded+warmed at startup and reused;
+  `cv2.setNumThreads(1)`; watch window 8 s counted from first frame;
+  wave smoothing 3->2 for low fps; per-watch `watch stats:` timing log
+  (source, received/attempted/dropped, avg fetch/decode/pose ms, frame
+  size, effective fps). MPLCONFIGDIR=/tmp silences matplotlib warning.
+- Tests: 35/35 (10 new in tests/test_frames_stream.py: MJPEG parser
+  incl. split markers, latest-frame drop, downscale, stream feeding pose
+  at >=8 samples/s-window with slow pose, slow-snapshot fallback,
+  mid-watch stall fallback, early exit, config defaults/env).
+- Expected: stream frames arrive continuously, pose at 640px lite should
+  run well under the 167 ms/sample budget at 6 fps, so ~6 usable
+  samples/s (~48/watch) if the camera stream itself is >=6 fps.
+- NOT verified on NAS: HA MJPEG stream fps/latency for this camera,
+  pose ms on the NAS CPU, Docker build. The `watch stats:` log line is
+  the evidence to check first after updating.
