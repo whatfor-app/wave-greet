@@ -26,9 +26,14 @@ walks the corridor length toward the door. Consequences baked in:
   is near centre, so "hand at/below hip + body adjacent to zone" and
   "body stationary near zone" survive pan even when anchoring drops.
   Those are the bend/linger signals.
-- Walking the corridor past the racks must not score: reach needs a
-  wrist *inside* the (shifted) zone sustained or repeated, bend needs
-  a low hand held at the zone, linger needs near-stationary dwell.
+- Walking the corridor past the racks must not score: brief wrist
+  entries never alert (live false alerts 2026-12-23: 0.4s reach-in
+  x2, zones drawn on empty floor, person far away). Reach needs the
+  body adjacent to the shifted zone plus sustained wrist-in-zone, or
+  a reach+bend / bend+linger combination; bend needs a low hand held
+  at the zone, linger needs near-stationary dwell. The alert photo
+  must be an evidence frame with the person adjacent to the zone and
+  high anchor confidence, otherwise the episode is log-only.
 
 Alerting: direct Telegram Bot API sendPhoto (bot is standalone, not in
 HA). Token + chat_id come from CasaOS env only, are never logged, and
@@ -53,35 +58,46 @@ from datetime import datetime
 
 log = logging.getLogger("wave-greet.tamper")
 
-# Scoring (design §1): reach-in is the strong signal, bend/linger are
-# supporting. One low-confidence signal alone never alerts.
-POINTS_REACH = 3
+# Scoring, retuned after live false alerts 2026-12-23 15:52/18:16
+# (reach-in x2 totalling 0.4s alerted; person far from the drawn
+# zone). Brief entries alone NEVER alert: entries award no points.
+# Alert needs sustained reach (>=2s wrist in zone, body adjacent),
+# or a combination: partial reach (>=0.8s) + bend, or bend + linger.
+POINTS_REACH = 2             # partial reach, >= REACH_MIN_SECONDS
+POINTS_REACH_SUSTAINED = 2   # extra at >= REACH_SUSTAINED_SECONDS
 POINTS_BEND = 2
 POINTS_LINGER = 2
-ALERT_THRESHOLD = 3
+ALERT_THRESHOLD = 4
 # Pose-relative (unanchored) evidence can contribute but never alert
 # alone: cap its total below threshold.
 UNANCHORED_CAP = ALERT_THRESHOLD - 1
 
-REACH_MIN_SECONDS = 0.8      # wrist in zone this long, or...
-REACH_MIN_ENTRIES = 2        # ...this many separate entries
-BEND_MIN_SECONDS = 1.5       # low hand at zone held this long
-LINGER_MIN_SECONDS = 8.0     # near-stationary at zone this long
-LINGER_MAX_DRIFT = 0.05      # body-centre movement over linger window
-ZONE_ADJACENCY_MARGIN = 0.10  # body centre within zone bbox + margin
+REACH_MIN_SECONDS = 0.8       # partial-reach points at this total
+REACH_SUSTAINED_SECONDS = 2.0  # sustained reach alerts on its own
+BEND_MIN_SECONDS = 2.0        # low hand at zone held this long
+LINGER_MIN_SECONDS = 8.0      # near-stationary at zone this long
+LINGER_MAX_DRIFT = 0.05       # body-centre movement over linger window
+ZONE_ADJACENCY_MARGIN = 0.08  # body centre within zone bbox + margin
+# Anchor quality: moderate confidence may score, but a Telegram
+# alert needs high confidence on the evidence frame itself.
+MIN_ANCHOR_CONFIDENCE = 0.45
+ALERT_ANCHOR_CONFIDENCE = 0.60
 HANDSHAKE_WINDOW_SECONDS = 180.0   # +-3 min family exemption
 DEFAULT_COOLDOWN_SECONDS = 600.0   # 10 min between tamper alerts
 
-# Default zones are a STARTING GUESS from the corridor layout (racks
-# along the wall, dustbin near the door) in park/home framing.
-# They MUST be calibrated from a park snapshot (README: Tamper guard
-# calibration) before Telegram env is set; until then the guard is
-# log-only and the would-alert logs show whether defaults are sane.
+# Default zones recalibrated 2026-12-23 from his alert photos: in
+# park-ish framing the shoe-rack cabinet is bottom-LEFT and the
+# small green dustbin sits centre-left at the bottom, beside it.
+# The old defaults were huge (rack 0.02-0.38 x 0.45-0.95, dustbin
+# right-of-centre 0.62-0.86) and covered empty floor/wall, which
+# is exactly what the false-alert photos showed. These are still a
+# starting point: MUST be calibrated from an empty park snapshot
+# (README: Tamper guard calibration); env zones override.
 DEFAULT_ZONES = [
     {"name": "shoe_rack",
-     "polygon": [[0.02, 0.45], [0.38, 0.45], [0.38, 0.95], [0.02, 0.95]]},
+     "polygon": [[0.01, 0.62], [0.30, 0.62], [0.30, 0.98], [0.01, 0.98]]},
     {"name": "dustbin",
-     "polygon": [[0.62, 0.55], [0.86, 0.55], [0.86, 0.95], [0.62, 0.95]]},
+     "polygon": [[0.30, 0.70], [0.42, 0.70], [0.42, 0.98], [0.30, 0.98]]},
 ]
 DEFAULT_ZONES_JSON = json.dumps(DEFAULT_ZONES)
 
@@ -195,8 +211,8 @@ class PanAnchor:
     """
 
     def __init__(self, cv2_module=None, min_interval: float = 0.5,
-                 min_inlier_fraction: float = 0.35,
-                 max_step: float = 0.25):
+                 min_inlier_fraction: float = MIN_ANCHOR_CONFIDENCE,
+                 max_step: float = 0.18):
         self._cv2 = cv2_module
         self._cv2_tried = cv2_module is not None
         self.min_interval = min_interval
@@ -205,6 +221,8 @@ class PanAnchor:
         self.dx = 0.0
         self.dy = 0.0
         self.anchored = False
+        self.confidence = 0.0       # last ORB inlier fraction
+        self.matched_updates = 0    # successful shift estimates
         self._prev_gray = None
         self._prev_kp = None
         self._prev_des = None
@@ -214,6 +232,8 @@ class PanAnchor:
     def reset(self) -> None:
         self.dx = self.dy = 0.0
         self.anchored = False
+        self.confidence = 0.0
+        self.matched_updates = 0
         self._prev_gray = self._prev_kp = self._prev_des = None
         self._last_t = None
 
@@ -236,12 +256,14 @@ class PanAnchor:
         documented) and shift accumulates from there."""
         if frame is None:
             self.anchored = False
+            self.confidence = 0.0
             return False
         if self._last_t is not None and t - self._last_t < self.min_interval:
             return self.anchored
         cv2 = self._load_cv2()
         if cv2 is None:
             self.anchored = False
+            self.confidence = 0.0
             return False
         try:
             h, w = frame.shape[0], frame.shape[1]
@@ -255,11 +277,15 @@ class PanAnchor:
             self._last_t = t
             if des is None or kp is None or len(kp) < 8:
                 self.anchored = False
+                self.confidence = 0.0
                 return False
             if self._prev_des is None:
-                # Episode reference frame.
+                # Episode reference frame: zones are only *assumed*
+                # correct here, so confidence stays 0 until a real
+                # background match proves the shift estimate.
                 self._prev_gray, self._prev_kp, self._prev_des = gray, kp, des
                 self.anchored = True
+                self.confidence = 0.0
                 return True
             matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
             matches = matcher.match(self._prev_des, des)
@@ -275,21 +301,29 @@ class PanAnchor:
             est = median_shift(pairs)
             if est is None:
                 self.anchored = False
+                self.confidence = 0.0
                 return False
             step_dx, step_dy, inliers = est
+            self.confidence = inliers
             if (inliers < self.min_inlier_fraction
                     or abs(step_dx) > self.max_step
-                    or abs(step_dy) > self.max_step):
+                    or abs(step_dy) > self.max_step
+                    or abs(self.dx + step_dx) > 0.50
+                    or abs(self.dy + step_dy) > 0.40):
+                # Weak match, implausible jump, or zones drifted so
+                # far they are probably off-frame/wrong: unanchored.
                 self.anchored = False
                 return False
             self.dx += step_dx
             self.dy += step_dy
+            self.matched_updates += 1
             self._prev_gray, self._prev_kp, self._prev_des = gray, kp, des
             self.anchored = True
             return True
         except Exception as exc:  # anchoring must never break the watch
             log.warning("tamper: pan anchor failed (%s)", exc)
             self.anchored = False
+            self.confidence = 0.0
             return False
 
 
@@ -307,6 +341,16 @@ class _ZoneState:
     unanchored_points: int = 0
     reasons: list = field(default_factory=list)
     _awarded: set = field(default_factory=set)
+    rejected_reach_seconds: float = 0.0  # wrist in zone, body far /
+    #                                      anchor too weak: never scores
+    # Best evidence frame for THIS zone: person adjacent to zone.
+    best_jpeg: bytes | None = None
+    best_frame: object = None
+    best_shift: tuple = (0.0, 0.0)
+    best_confidence: float = 0.0
+    best_adjacent: bool = False
+    best_centre: tuple | None = None
+    _best_rank: tuple = (-1, -1.0)
 
     @property
     def score(self) -> int:
@@ -501,10 +545,6 @@ class TamperGuard:
         self._last_observe_t: float | None = None
         self._last_person_t: float | None = None
         self._interaction_t: float | None = None
-        self._best_jpeg: bytes | None = None
-        self._best_frame = None
-        self._best_score = -1
-        self._best_shift = (0.0, 0.0)
         self.anchor.reset()
 
     def begin_episode(self) -> None:
@@ -545,6 +585,17 @@ class TamperGuard:
         except Exception as exc:  # never break the watch/greeting
             log.error("tamper observe failed: %s", exc)
 
+    def _anchor_quality(self):
+        """(confidence, matched_updates) from the anchor; test fakes
+        without the attributes count as proven anchors."""
+        confidence = getattr(self.anchor, "confidence", 1.0)
+        matched = getattr(self.anchor, "matched_updates", 999)
+        try:
+            confidence = float(confidence)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        return confidence, matched
+
     def _observe(self, frame, jpeg, left, right, t: float) -> None:
         if self._episode_start is None:
             self._episode_start = t
@@ -553,6 +604,11 @@ class TamperGuard:
         self._last_observe_t = t
         anchored = self.anchor.update(frame, t)
         dx, dy = self.anchor.dx, self.anchor.dy
+        confidence, matched = self._anchor_quality()
+        # Reach geometry is trusted only with a proven background
+        # match; the episode reference frame alone proves nothing.
+        anchor_ok = bool(anchored and matched >= 1
+                         and confidence >= MIN_ANCHOR_CONFIDENCE)
         person = left is not None or right is not None
         if person:
             self._last_person_t = t
@@ -563,9 +619,22 @@ class TamperGuard:
 
         for zs in self._zone_states:
             polygon = zs.zone.shifted(dx, dy)
-            # Reach-in: anchored geometry only.
-            inside = anchored and any(
-                point_in_polygon(x, y, polygon) for x, y in wrists)
+            # Body adjacency to the shifted zone (hip centre).
+            adjacent = False
+            if centre is not None:
+                x0, y0, x1, y1 = zs.zone.bbox(dx, dy)
+                m = ZONE_ADJACENCY_MARGIN
+                adjacent = (x0 - m <= centre[0] <= x1 + m
+                            and y0 - m <= centre[1] <= y1 + m)
+            wrist_in_zone = any(point_in_polygon(x, y, polygon)
+                                for x, y in wrists)
+            # Reach-in: anchored geometry AND body at the zone.
+            # Wrist-in-zone with the body far away is exactly the
+            # 2026-12-23 false alerts (misplaced zone / pose mixing
+            # people): track it for the log, never score it.
+            inside = bool(anchor_ok and adjacent and wrist_in_zone)
+            if wrist_in_zone and not inside:
+                zs.rejected_reach_seconds += dt
             if inside:
                 if not zs._wrist_inside:
                     zs.reach_entries += 1
@@ -573,13 +642,6 @@ class TamperGuard:
                 if self._interaction_t is None:
                     self._interaction_t = t
             zs._wrist_inside = inside
-            # Body adjacency (pose-relative centre vs shifted zone).
-            adjacent = False
-            if centre is not None:
-                x0, y0, x1, y1 = zs.zone.bbox(dx, dy)
-                m = ZONE_ADJACENCY_MARGIN
-                adjacent = (x0 - m <= centre[0] <= x1 + m
-                            and y0 - m <= centre[1] <= y1 + m)
             # Bend / low reach at zone.
             if adjacent and low:
                 zs.bend_seconds += dt
@@ -595,45 +657,69 @@ class TamperGuard:
                     zs._linger_anchor = centre
                     zs._linger_since = t
                 zs.linger_seconds = max(
-                    zs.linger_seconds, t - (t if zs._linger_since is None else zs._linger_since))
+                    zs.linger_seconds,
+                    t - (t if zs._linger_since is None
+                         else zs._linger_since))
             else:
                 zs._linger_anchor = None
                 zs._linger_since = None
-            self._score_zone(zs, anchored)
-
-        # Best frame = highest current zone score (the reach moment).
-        best = max((zs.score for zs in self._zone_states), default=0)
-        if person and best >= self._best_score and (jpeg or frame is not None):
-            self._best_score = best
-            self._best_jpeg = jpeg
-            self._best_frame = None if jpeg else (
-                frame.copy() if hasattr(frame, "copy") else frame)
-            self._best_shift = (dx, dy)
+            self._score_zone(zs, anchor_ok)
+            # Evidence frame: person adjacent to THIS zone while
+            # interacting (wrist in, or low hand at it). The alert
+            # photo must show that, never an empty corridor.
+            if (person and adjacent and (inside or low)
+                    and (jpeg or frame is not None)):
+                rank = (zs.score, zs.reach_seconds + zs.bend_seconds)
+                if rank > zs._best_rank:
+                    zs._best_rank = rank
+                    zs.best_jpeg = jpeg
+                    zs.best_frame = None if jpeg else (
+                        frame.copy() if hasattr(frame, "copy") else frame)
+                    zs.best_shift = (dx, dy)
+                    zs.best_confidence = confidence if anchor_ok else 0.0
+                    zs.best_adjacent = True
+                    zs.best_centre = centre
 
     def _score_zone(self, zs: _ZoneState, anchored: bool) -> None:
-        """Award points once per signal per zone. Reach points are
-        anchored-only by construction (reach_seconds only accrues on
-        anchored frames); bend/linger points go to the anchored or
-        unanchored bucket depending on anchoring when they complete."""
-        def award(key, points, reason):
+        """Award points once per signal per zone. Entries award
+        nothing; reach points need sustained total time in zone.
+        Bend/linger points go to the anchored or unanchored bucket
+        depending on anchor quality when they complete."""
+        def award(key, points):
             if key in zs._awarded:
                 return
             zs._awarded.add(key)
-            zs.reasons.append(reason)
-            if anchored or key == "reach":
+            if anchored or key.startswith("reach"):
                 zs.anchored_points += points
             else:
                 zs.unanchored_points += points
 
-        if (zs.reach_seconds >= REACH_MIN_SECONDS
-                or zs.reach_entries >= REACH_MIN_ENTRIES):
-            award("reach", POINTS_REACH,
-                  f"reach-in x{zs.reach_entries} "
-                  f"({zs.reach_seconds:.1f}s in zone)")
+        if zs.reach_seconds >= REACH_MIN_SECONDS:
+            award("reach", POINTS_REACH)
+        if zs.reach_seconds >= REACH_SUSTAINED_SECONDS:
+            award("reach_sustained", POINTS_REACH_SUSTAINED)
         if zs.bend_seconds >= BEND_MIN_SECONDS:
-            award("bend", POINTS_BEND, f"bend/low-reach {zs.bend_seconds:.1f}s")
+            award("bend", POINTS_BEND)
         if zs.linger_seconds >= LINGER_MIN_SECONDS:
-            award("linger", POINTS_LINGER, f"linger {zs.linger_seconds:.0f}s at zone")
+            award("linger", POINTS_LINGER)
+        zs.reasons = self._reason_parts(zs)
+
+    @staticmethod
+    def _reason_parts(zs: _ZoneState) -> list:
+        parts = []
+        if "reach_sustained" in zs._awarded:
+            parts.append(
+                f"sustained reach-in {zs.reach_seconds:.1f}s in zone "
+                f"(x{zs.reach_entries})")
+        elif "reach" in zs._awarded:
+            parts.append(
+                f"reach-in {zs.reach_seconds:.1f}s in zone "
+                f"(x{zs.reach_entries})")
+        if "bend" in zs._awarded:
+            parts.append(f"bend/low-reach {zs.bend_seconds:.1f}s")
+        if "linger" in zs._awarded:
+            parts.append(f"linger {zs.linger_seconds:.0f}s at zone")
+        return parts
 
     # -- decision ----------------------------------------------------
     def finish_episode(self, wave_detected: bool = False) -> str:
@@ -655,11 +741,22 @@ class TamperGuard:
             self._last_handshake_at = now
         best = max(self._zone_states, key=lambda zs: zs.score,
                    default=None)
+        confidence, matched = self._anchor_quality()
         if best is None or best.score < ALERT_THRESHOLD:
-            if best is not None and best.score > 0:
-                log.info("tamper: below threshold zone=%s score=%d "
-                         "reasons=%s", best.zone.name, best.score,
-                         "; ".join(best.reasons))
+            if best is not None and (best.score > 0
+                                     or best.rejected_reach_seconds > 0):
+                log.info(
+                    "tamper: below threshold zone=%s score=%d/%d "
+                    "reasons=%s reach=%.1fs entries=%d bend=%.1fs "
+                    "linger=%.1fs rejected_reach=%.1fs "
+                    "anchor_shift=(%.2f,%.2f) anchor_confidence=%.2f "
+                    "matched=%d",
+                    best.zone.name, best.score, ALERT_THRESHOLD,
+                    "; ".join(best.reasons) or "none",
+                    best.reach_seconds, best.reach_entries,
+                    best.bend_seconds, best.linger_seconds,
+                    best.rejected_reach_seconds,
+                    self.anchor.dx, self.anchor.dy, confidence, matched)
             return "below-threshold"
         reason = "; ".join(best.reasons)
         # Family exemption: handshake in same episode (wave_detected
@@ -677,8 +774,29 @@ class TamperGuard:
             log.info("tamper: %s score=%d (%s) — cooldown, no alert",
                      best.zone.name, best.score, reason)
             return "cooldown"
+        # Evidence gate: a Telegram alert needs a frame showing the
+        # person adjacent to the zone with high anchor confidence.
+        # Anything else (misplaced zone, weak pan match, person far
+        # in frame) downgrades to log-only would-alert with reason.
+        downgrade = None
+        if not best.best_adjacent or (best.best_jpeg is None
+                                      and best.best_frame is None):
+            downgrade = "no person-adjacent evidence frame"
+        elif best.best_confidence < ALERT_ANCHOR_CONFIDENCE:
+            downgrade = (f"anchor confidence "
+                         f"{best.best_confidence:.2f} < "
+                         f"{ALERT_ANCHOR_CONFIDENCE:.2f}")
         caption = self._caption(best, reason)
-        jpeg = self._best_photo()
+        if downgrade and not self.cfg.dry_run and self.sender.configured:
+            log.info("tamper WOULD-ALERT (downgraded: %s): %s "
+                     "anchor_shift=(%.2f,%.2f) matched=%d",
+                     downgrade, caption, self.anchor.dx,
+                     self.anchor.dy, matched)
+            self.state["last_tamper_would_alert"] = \
+                self.wall_clock().isoformat(timespec="seconds")
+            self._last_alert_at = now
+            return "would-alert"
+        jpeg = self._best_photo(best)
         if self.cfg.dry_run or not self.sender.configured:
             why = "dry-run" if self.cfg.dry_run else \
                 "no telegram env (calibration log-only)"
@@ -716,15 +834,19 @@ class TamperGuard:
     def _caption(self, zs: _ZoneState, reason: str) -> str:
         when = self.wall_clock().strftime("%d %b, %I:%M %p")
         label = zs.zone.name.replace("_", " ")
+        dx, dy = zs.best_shift
         return (f"⚠️ {label} interaction — {when}\n"
-                f"{reason}. No family handshake seen.")
+                f"Score {zs.score}/{ALERT_THRESHOLD}: {reason}. "
+                f"Anchor confidence {zs.best_confidence:.0%} "
+                f"(shift {dx:+.2f},{dy:+.2f}). "
+                f"No family handshake seen.")
 
-    def _best_photo(self) -> bytes | None:
-        jpeg = self._best_jpeg
-        if jpeg is None and self._best_frame is not None:
-            jpeg = encode_frame_jpeg(self._best_frame)
+    def _best_photo(self, zs: _ZoneState) -> bytes | None:
+        jpeg = zs.best_jpeg
+        if jpeg is None and zs.best_frame is not None:
+            jpeg = encode_frame_jpeg(zs.best_frame)
         if jpeg is None:
             return None
-        dx, dy = self._best_shift
+        dx, dy = zs.best_shift
         return annotate_jpeg(
             jpeg, [(z.name, z.shifted(dx, dy)) for z in self.zones])
