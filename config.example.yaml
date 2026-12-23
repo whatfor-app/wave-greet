@@ -36,6 +36,10 @@ smart_greeting: true                   # time-of-day phrasing; outside weather o
 # show_cooldown_seconds: 300
 # show_home_after_seconds: 15   # then send Echo home (0 = stay on camera)
 # show_home_command: "Go home"
+# greeting_on_alert_entity: false  # opt-in dual-Echo greeting; default main only
+# show_camera_device_id: ""       # override only if auto-resolution blocked
+# show_camera_routine_button: "button.account_show_front_door"
+# show_home_routine_button: "button.account_go_home"
 
 wave:
   raised_margin: 0.02

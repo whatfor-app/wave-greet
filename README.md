@@ -213,16 +213,51 @@ camera on an Echo Show only after **30 s of continuous motion**:
 WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER=media_player.bedroom_echo_show
 ```
 
-It sends that Echo the custom command `Show front door` via
-`media_player.play_media` (`media_content_type: custom`) — the camera
-must already be known to Alexa under that name (i.e. "Alexa, show front
-door" works by voice). Optional overrides:
+It sends that Echo the command `Show front door` as if spoken — the
+camera must already be known to Alexa under that name (i.e. "Alexa,
+show front door" works by voice). Route chain, first that works wins
+and is then cached (log line `camera show sent ... via <route>`):
+
+1. **Alexa routine button** if `WAVE_GREET_SHOW_CAMERA_ROUTINE_BUTTON`
+   is set (see below);
+2. **`alexa_devices.send_text_command`** — the official Alexa Devices
+   integration's text-command action. It targets an HA `device_id`,
+   which WaveGreet resolves automatically from the media_player
+   entity (template render; needs an admin long-lived token). If
+   resolution is blocked, set `WAVE_GREET_SHOW_CAMERA_DEVICE_ID`
+   (find it in HA → Developer Tools → Template:
+   `{{ device_id('media_player.bedroom_echo_show') }}`);
+3. **`media_player.play_media` with `media_content_type: custom`** —
+   Alexa Media Player (HACS) only. On the official integration this
+   returns HTTP 500 "custom is not available as a music provider"
+   (seen live 2026-12-23), which is why it is last, not first.
+
+Optional routine-button route (only if text command misbehaves):
+Alexa app → More → Routines → + → name it e.g. "WaveGreet show front
+door" → When: Voice, phrase "wave greet show front door" → Add
+action → Custom → type `show front door` → choose the bedroom Echo
+as the device → Save. HA then exposes it as a `button.*` entity
+(Settings → Devices & services → Alexa Devices → entities); set
+`WAVE_GREET_SHOW_CAMERA_ROUTINE_BUTTON=button.<that entity>`. Same
+recipe with Custom `go home` for
+`WAVE_GREET_SHOW_HOME_ROUTINE_BUTTON`. No routine is needed in the
+normal case.
+
+The delayed welcome greeting speaks on the main Echo only by
+default. If the timing is off, tune
+**`WAVE_GREET_GREETING_DELAY_SECONDS`** (default 25; wave at gate →
+speak once inside, 0 = immediate). Optionally,
+`WAVE_GREET_GREETING_ON_ALERT_ENTITY=true` also speaks it on the
+wave-alert (bedroom) Echo.
+
+Optional overrides:
 `WAVE_GREET_SHOW_CAMERA_COMMAND` (default `Show front door`),
 `WAVE_GREET_SHOW_AFTER_SECONDS` (default 30),
 `WAVE_GREET_SHOW_COOLDOWN_SECONDS` (default 300, min gap between
 shows; motion must also clear and re-trigger),
 `WAVE_GREET_SHOW_HOME_AFTER_SECONDS` (default 15: after showing the
-camera, send the Echo back home with the custom command `Go home`;
+camera, send the Echo back home with the command `Go home`
+(same route chain);
 0 = leave the camera up), and `WAVE_GREET_SHOW_HOME_COMMAND`
 (default `Go home`). A new show before the timer fires resets it, so
 the camera stays up for the full delay after the latest show. Runs on

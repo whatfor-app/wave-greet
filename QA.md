@@ -356,3 +356,42 @@
   real park framing (calibration required), Telegram delivery to his
   bot, family no-wave rack use false-alert rate, CPU cost of 30s
   extended watch on the NAS, episode-start already-panned offset.
+
+## Echo command routes + dual greeting (live failure 2026-12-23 13:25 IST)
+- Live: wave seen 1.5s, bedroom alert spoke, camera show failed
+  HTTP 500 ValueError('custom is not available as a music
+  provider'); main greeting spoke 13:26:03 via main announce but
+  user was not at that Echo. Root cause: play_media
+  media_content_type=custom is an Alexa Media Player (HACS)
+  feature; official Alexa Devices media_player treats the type as
+  a music provider. Its documented equivalent is
+  alexa_devices.send_text_command {device_id, text_command}
+  (HA docs, Alexa Devices integration).
+- Fix chain in ha_client.echo_custom_command, first success wins
+  and is cached per target: (1) routine button.* press if
+  WAVE_GREET_SHOW_CAMERA_ROUTINE_BUTTON / _HOME_ set (Alexa
+  Devices exposes routines as buttons); (2) send_text_command,
+  device_id auto-resolved from media_player entity via
+  POST /api/template device_id() (admin token; override
+  WAVE_GREET_SHOW_CAMERA_DEVICE_ID); (3) play_media custom
+  (Alexa Media Player). Route logged on show/home; every route
+  failure logged, alert/greeting never blocked. Go-home uses the
+  same chain. Routine-only config (no media_player) also works.
+- Delayed greeting: main Echo only by default (user call
+  2026-12-23: delay is the issue, not placement; tune
+  WAVE_GREET_GREETING_DELAY_SECONDS). Opt-in
+  WAVE_GREET_GREETING_ON_ALERT_ENTITY=true also speaks same
+  message on wave-alert notify, failure-isolated per Echo,
+  last_greeting stamped if either spoke.
+- Tests: 22 new in tests/test_echo_routes.py (route order/payload,
+  device_id resolve+cache+override+template-failure fallback,
+  route caching, routine first/fallback/only, all-fail reasons,
+  config env/validation, dual greeting both/toggle/no-alert/
+  failure isolation/dedupe/dry-run) + show payload tests updated;
+  wave alert/show/QA expectations updated for dual greeting.
+  Full suite 215, 1 skip (cv2 ORB, runs in Docker).
+- NOT yet verified live: send_text_command showing the Tapo
+  camera on the bedroom Echo Show (camera must be known to Alexa
+  as "front door"), template device_id resolution with his token,
+  dual greeting heard. No user setup expected; routine button is
+  optional fallback only.
