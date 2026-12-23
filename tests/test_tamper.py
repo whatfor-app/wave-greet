@@ -26,10 +26,13 @@ class FakeClock:
 
 
 class FakeAnchor:
-    """Anchored with configurable shift; no cv2."""
-    def __init__(self, anchored=True, dx=0.0, dy=0.0):
+    """Anchored with configurable shift/confidence; no cv2."""
+    def __init__(self, anchored=True, dx=0.0, dy=0.0,
+                 confidence=0.9, matched_updates=10):
         self.anchored = anchored
         self.dx, self.dy = dx, dy
+        self.confidence = confidence
+        self.matched_updates = matched_updates
     def reset(self):
         pass
     def update(self, frame, t):
@@ -126,6 +129,8 @@ class TestScoring(unittest.TestCase):
         caption = sender.sent[0][1]
         self.assertIn("shoe rack interaction", caption)
         self.assertIn("No family handshake seen", caption)
+        self.assertIn("Score ", caption)
+        self.assertIn("Anchor confidence", caption)
         self.assertIn("23 Dec, 02:14 PM", caption)
         self.assertIsNotNone(state["last_tamper_alert"])
 
@@ -151,17 +156,115 @@ class TestScoring(unittest.TestCase):
              shoulder=(0.55, 0.35))
         self.assertEqual(guard.finish_episode(), "below-threshold")
 
-    def test_two_entries_reach(self):
+    def test_two_brief_entries_never_alert(self):
+        # Live false alerts 2026-12-23: reach-in x2 totalling 0.4s
+        # alerted. Entries award nothing now; body adjacent, low
+        # hand briefly, still far below threshold.
         sender = FakeSender()
         guard, _, _ = make_guard(sender=sender)
-        # In, out, in — each brief; body away so no bend/linger.
-        feed(guard, 0.3, start=0.0, wrist=(0.2, 0.45), hip=(0.55, 0.6),
+        feed(guard, 0.2, start=0.0)                       # in zone
+        feed(guard, 0.2, start=0.4, wrist=(0.55, 0.7),
+             hip=(0.55, 0.6), shoulder=(0.55, 0.35))      # out
+        feed(guard, 0.2, start=0.8)                       # in again
+        self.assertEqual(guard.finish_episode(), "below-threshold")
+        self.assertEqual(sender.sent, [])
+
+    def test_false_alert_1552_shape_rejected(self):
+        # 15:52 shoe_rack: bend/low-reach 1.6s + reach x2 (0.4s).
+        # Bend now needs 2.0s, brief reach awards nothing.
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        # Adjacent low hand just outside zone edge; total bend
+        # incl. the dips = 1.6s, as in the live caption.
+        feed(guard, 1.2, start=0.0, wrist=(0.45, 0.75), hip=(0.42, 0.6),
+             shoulder=(0.42, 0.35))
+        # Two brief wrist dips into the zone (0.4s total).
+        feed(guard, 0.2, start=1.2)
+        feed(guard, 0.2, start=1.4, wrist=(0.55, 0.7), hip=(0.55, 0.6),
              shoulder=(0.55, 0.35))
-        feed(guard, 0.3, start=0.5, wrist=(0.55, 0.45), hip=(0.55, 0.6),
-             shoulder=(0.55, 0.35))
-        feed(guard, 0.3, start=1.0, wrist=(0.2, 0.45), hip=(0.55, 0.6),
-             shoulder=(0.55, 0.35))
+        feed(guard, 0.2, start=1.6)
+        self.assertEqual(guard.finish_episode(), "below-threshold")
+        self.assertEqual(sender.sent, [])
+
+    def test_false_alert_1816_dustbin_shape_rejected(self):
+        # 18:16 dustbin: reach-in x2 (0.4s) only.
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        kw = dict(wrist=(0.75, 0.75), hip=(0.75, 0.6),
+                  shoulder=(0.75, 0.35))
+        feed(guard, 0.2, start=0.0, **kw)
+        feed(guard, 0.2, start=0.4, wrist=(0.5, 0.75), hip=(0.5, 0.6),
+             shoulder=(0.5, 0.35))
+        feed(guard, 0.2, start=0.8, **kw)
+        self.assertEqual(guard.finish_episode(), "below-threshold")
+        self.assertEqual(sender.sent, [])
+
+    def test_person_far_from_zone_no_alert(self):
+        # Wrist in zone for 3s but body far away (misplaced zone /
+        # pose mixing people, as in the false-alert photos).
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        feed(guard, 3.0, wrist=(0.2, 0.7), hip=(0.8, 0.6),
+             shoulder=(0.8, 0.35))
+        self.assertEqual(guard.finish_episode(), "below-threshold")
+        self.assertEqual(sender.sent, [])
+        zs = guard._zone_states[0]
+        self.assertEqual(zs.reach_seconds, 0.0)
+        self.assertGreater(zs.rejected_reach_seconds, 2.0)
+
+    def test_sustained_reach_alone_alerts(self):
+        # Deliberate rack use: wrist in zone >=2s, body adjacent,
+        # hand high so no bend points — sustained reach alerts.
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        feed(guard, 2.5, wrist=(0.2, 0.45), hip=(0.2, 0.6),
+             shoulder=(0.2, 0.35))
         self.assertEqual(guard.finish_episode(), "alerted")
+        self.assertIn("sustained reach-in", sender.sent[0][1])
+        self.assertIn("Score 4/4", sender.sent[0][1])
+        self.assertIn("Anchor confidence 90%", sender.sent[0][1])
+
+    def test_partial_reach_plus_bend_alerts(self):
+        # Real rack touch shape (15:27 was reach 0.8s): partial
+        # reach + sustained bend = threshold.
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        feed(guard, 1.0, start=0.0)  # wrist in zone, low, adjacent
+        feed(guard, 1.5, start=1.2, wrist=(0.45, 0.75),
+             hip=(0.42, 0.6), shoulder=(0.42, 0.35))  # bend continues
+        self.assertEqual(guard.finish_episode(), "alerted")
+
+    def test_low_anchor_confidence_downgrades_to_log_only(self):
+        # Moderate confidence scores, but alert needs >=0.60 on the
+        # evidence frame: downgrade to would-alert, nothing sent.
+        sender = FakeSender()
+        guard, state, _ = make_guard(
+            sender=sender, anchor=FakeAnchor(confidence=0.5))
+        feed(guard, 2.5)
+        self.assertEqual(guard.finish_episode(), "would-alert")
+        self.assertEqual(sender.sent, [])
+        self.assertIsNotNone(state["last_tamper_would_alert"])
+
+    def test_no_adjacent_evidence_frame_downgrades(self):
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender)
+        feed(guard, 2.5)
+        guard._zone_states[0].best_adjacent = False
+        guard._zone_states[0].best_jpeg = None
+        self.assertEqual(guard.finish_episode(), "would-alert")
+        self.assertEqual(sender.sent, [])
+
+    def test_default_zones_bottom_left(self):
+        # Recalibrated from alert photos: rack bottom-left, dustbin
+        # centre-left bottom; neither covers right-of-centre floor.
+        zones = {z.name: z for z in parse_zones("")}
+        rack = zones["shoe_rack"].bbox()
+        dust = zones["dustbin"].bbox()
+        self.assertLess(rack[2], 0.35)          # rack left side
+        self.assertGreater(rack[1], 0.55)       # rack bottom
+        self.assertLess(dust[0], 0.45)          # bin centre-left
+        self.assertLess(dust[2], 0.50)
+        self.assertGreater(dust[1], 0.60)
 
     def test_bend_plus_linger_alerts_without_reach(self):
         # Wrist just outside zone edge, low hand, stationary adjacent.
