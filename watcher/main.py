@@ -18,9 +18,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from .config import Config, load_config
 from .cooldown import Cooldown
-from .greeting import SmartGreeter
+from .greeting import SmartGreeter, render_template, wave_alert_message
 from .ha_client import HAClient, HAError
-from .show_camera import start_show_camera_thread
+from .show_camera import CameraShow, start_show_camera_thread
 from .wave import detect_wave_early, detect_wave_either_hand
 
 log = logging.getLogger("wave-greet")
@@ -36,8 +36,8 @@ def setup_logging() -> None:
 
 def render_greeting(cfg: Config, now: datetime | None = None) -> str:
     now = now or datetime.now()
-    return cfg.greeting_template.format(
-        name=cfg.greeting_name, time=now.strftime("%I:%M %p").lstrip("0"))
+    return render_template(cfg.greeting_template, cfg.greeting_name,
+                           now.strftime("%I:%M %p").lstrip("0"))
 
 
 def start_health_server(cfg: Config, state: dict) -> None:
@@ -103,19 +103,38 @@ class GreetingAnnouncer:
     - The message is rendered when it is spoken, not when scheduled,
       so the spoken time/context is right when he hears it.
     - delay <= 0 speaks immediately, synchronously, as before.
+    - If wave_alert_notify_entity is set (e.g. bedroom Echo), an
+      immediate family alert ("Secret handshake at the gate — one
+      of us is home!" — no name, anyone in the household may wave)
+      is spoken there the moment
+      a wave is accepted, while the main greeting stays delayed.
+      Alert failure never blocks the main greeting, and vice versa.
+      One alert per accepted wave (same cooldown/pending guard).
+    - On the same accepted wave, the bedroom Echo also shows the
+      front-door camera immediately (CameraShow, bypassing the
+      motion-show cooldown; go-home after show_home_after_seconds)
+      so family inside sees who is home — no 30s sustained wait.
+      Every leg (alert / show / greeting) is failure-isolated.
     """
 
     def __init__(self, cfg: Config, ha, greeter, cooldown: Cooldown,
-                 state: dict, timer_factory=threading.Timer):
+                 state: dict, timer_factory=threading.Timer,
+                 camera_show=None, legs_runner=None):
         self.cfg = cfg
         self.ha = ha
         self.greeter = greeter
         self.cooldown = cooldown
         self.state = state
         self.timer_factory = timer_factory
+        self.camera_show = camera_show  # CameraShow or None
+        # Alert+show legs runner: production passes a daemon-thread
+        # runner so slow HA legs never block the watcher loop or the
+        # greeting timer; tests use the synchronous default.
+        self.legs_runner = legs_runner or (lambda fn: fn())
         self._lock = threading.Lock()
         self._pending = False
         self._timer = None
+        self._alert_count = 0
         state.setdefault("greeting_pending", False)
 
     @property
@@ -136,24 +155,48 @@ class GreetingAnnouncer:
                 log.info("wave seen but cooldown active (%.0fs left); "
                          "no greeting", self.cooldown.remaining())
                 return False
-            if delay <= 0:
-                self._pending = True
-                self.state["greeting_pending"] = True
-                timer = None
-            else:
-                self._pending = True
-                self.state["greeting_pending"] = True
-                timer = self.timer_factory(delay, self._speak)
-                timer.daemon = True
-                self._timer = timer
+            self._pending = True
+            self.state["greeting_pending"] = True
+            timer = None
+            if delay > 0:
+                try:
+                    timer = self.timer_factory(delay, self._speak)
+                    timer.daemon = True
+                    self._timer = timer
+                except Exception as exc:
+                    # Timer failure must never wedge pending forever:
+                    # fall back to speaking now.
+                    log.error("greeting timer failed (%s); speaking now",
+                              exc)
+                    timer = None
         if timer is None:
+            self._run_legs()
             self._speak()
         else:
             log.info("wave seen; greeting in %.0fs via %s "
                      "(WAVE_GREET_GREETING_DELAY_SECONDS)",
                      delay, self.cfg.alexa_notify_entity)
-            timer.start()
+            try:
+                timer.start()
+            except Exception as exc:
+                log.error("greeting timer start failed (%s); "
+                          "speaking now", exc)
+                self._run_legs()
+                self._speak()
+                return True
+            # Timer already running: alert + camera now, main
+            # greeting unaffected whatever these legs do.
+            self._run_legs()
         return True
+
+    def _run_legs(self) -> None:
+        def legs():
+            self._alert()
+            self._show_camera()
+        try:
+            self.legs_runner(legs)
+        except Exception as exc:
+            log.error("wave legs runner failed: %s", exc)
 
     def cancel(self) -> None:
         with self._lock:
@@ -162,6 +205,36 @@ class GreetingAnnouncer:
                 self._timer = None
             self._pending = False
             self.state["greeting_pending"] = False
+
+    def _alert(self) -> None:
+        """Immediate generic alert to the second Echo, if configured.
+        Fully isolated: any failure is logged, never raised."""
+        entity = getattr(self.cfg, "wave_alert_notify_entity", "") or ""
+        if not entity:
+            return
+        message = wave_alert_message(self._alert_count)
+        self._alert_count += 1
+        try:
+            if self.cfg.dry_run:
+                log.info("DRY-RUN would alert via %s: %r", entity, message)
+            else:
+                self.ha.speak(entity, message)
+                log.info("wave alert spoke via %s: %r", entity, message)
+            self.state["last_wave_alert"] = datetime.now().isoformat(
+                timespec="seconds")
+        except Exception as exc:  # must never block the main greeting
+            log.error("wave alert failed via %s: %s", entity, exc)
+
+    def _show_camera(self) -> None:
+        """Immediate bedroom camera show on wave. Isolated: any
+        failure is logged, never raised into alert/greeting legs."""
+        if self.camera_show is None:
+            return
+        try:
+            self.camera_show.show_now(reason="wave",
+                                      bypass_cooldown=True)
+        except Exception as exc:  # CameraShow already isolates; belt+braces
+            log.error("wave camera show failed: %s", exc)
 
     def _speak(self) -> None:
         try:
@@ -225,18 +298,29 @@ def run(cfg: Config) -> int:
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
              "last_wave": None, "last_greeting": None,
-             "greeting_pending": False,
+             "greeting_pending": False, "last_wave_alert": None,
+             "last_wave_camera_show": None, "last_camera_home": None,
              "last_camera_show": None}
-    announcer = GreetingAnnouncer(cfg, ha, greeter, cooldown, state)
+    # One shared controller: wave shows immediately (family),
+    # sustained-motion thread shows after 30s (strangers), same
+    # go-home timer and shared cooldown (wave bypasses+refreshes).
+    camera_show = CameraShow(cfg, ha, state)
+    announcer = GreetingAnnouncer(
+        cfg, ha, greeter, cooldown, state, camera_show=camera_show,
+        legs_runner=lambda fn: threading.Thread(
+            target=fn, daemon=True, name="wave-legs").start())
     start_health_server(cfg, state)
     # Independent thread: sustained-motion check must keep running while
     # the main loop blocks waiting/watching. No-op if not configured.
-    start_show_camera_thread(cfg, ha, state)
+    start_show_camera_thread(cfg, ha, state, controller=camera_show)
 
     log.info("WaveGreet up. dry_run=%s person_sensor=%s cooldown=%ss "
-             "greeting_delay=%.0fs",
+             "greeting_delay=%.0fs wave_alert=%s",
              cfg.dry_run, cfg.person_sensor_entity, cfg.cooldown_seconds,
-             cfg.greeting_delay_seconds)
+             cfg.greeting_delay_seconds,
+             cfg.wave_alert_notify_entity or "disabled")
+    log.info("wave camera show: %s",
+             cfg.show_camera_media_player or "disabled")
     while True:
         heartbeat(cfg, state)
         state["status"] = "waiting_for_person"

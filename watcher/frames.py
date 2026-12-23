@@ -110,6 +110,7 @@ class PoseTracker:
         def make(wrist: int, shoulder: int, elbow: int) -> Sample:
             return Sample(t=t, wrist_x=lm[wrist].x, wrist_y=lm[wrist].y,
                           shoulder_y=lm[shoulder].y, elbow_y=lm[elbow].y,
+                          shoulder_x=lm[shoulder].x,
                           nose_y=lm[NOSE].y,
                           visibility=getattr(lm[wrist], "visibility", 1.0))
 

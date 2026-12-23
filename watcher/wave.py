@@ -20,6 +20,7 @@ class Sample:
     wrist_y: float      # 0..1, smaller = higher in frame
     shoulder_y: float   # 0..1
     elbow_y: float | None = None  # same-side elbow, for bent-elbow waves
+    shoulder_x: float | None = None  # same-side shoulder x: pan-cancel
     nose_y: float | None = None   # debug geometry only
     visibility: float = 1.0
 
@@ -138,7 +139,14 @@ def _geometry(samples: list[Sample]) -> str:
 def _evaluate_segment(segment: list[Sample], cfg: WaveConfig) -> WaveResult:
     raised_fraction = (sum(1 for s in segment if _is_raised(s, cfg))
                        / len(segment))
-    xs = _smooth([s.wrist_x for s in segment], cfg.smoothing)
+    # Pan/tilt tracking cameras shift every landmark together during
+    # the wave (real video 2026-12-23); wrist x relative to shoulder
+    # x cancels that drift so reversals survive. Fallback absolute.
+    if all(s.shoulder_x is not None for s in segment):
+        raw_xs = [s.wrist_x - s.shoulder_x for s in segment]
+    else:
+        raw_xs = [s.wrist_x for s in segment]
+    xs = _smooth(raw_xs, cfg.smoothing)
     reversals, max_amp = count_reversals(xs, cfg.min_amplitude)
     if raised_fraction < cfg.min_raised_fraction:
         return WaveResult(False, reversals=reversals,
@@ -176,19 +184,33 @@ def detect_wave(samples: list[Sample], cfg: WaveConfig | None = None) -> WaveRes
                           geometry=geom)
 
     starts = {0}
+    rises = []
     for i, s in enumerate(usable):
         if _is_raised(s, cfg) and (i == 0 or not _is_raised(usable[i - 1], cfg)):
             starts.add(i)
+            rises.append(i)
     latest = usable[-1].t
     for window in (2.5, 3.5, 5.0):
         for i, s in enumerate(usable):
             if s.t >= latest - window:
                 starts.add(i)
                 break
+    # Candidate segments: suffixes (above) PLUS each raised burst
+    # bounded by the hand coming down. Burst-pause-burst over a long
+    # watch (real video: repeated waves ~20s) must not dilute the
+    # raised fraction of an individual good burst.
+    segments = {(s, len(usable)) for s in starts}
+    for start in rises:
+        end = start
+        while end < len(usable) and _is_raised(usable[end], cfg):
+            end += 1
+        # Include a couple of samples past the fall: the final swing
+        # often completes as the hand starts to lower.
+        segments.add((start, min(len(usable), end + 2)))
 
     best_negative: WaveResult | None = None
-    for start in sorted(starts):
-        segment = usable[start:]
+    for start, end in sorted(segments):
+        segment = usable[start:end]
         if len(segment) < 5:
             continue
         result = _evaluate_segment(segment, cfg)

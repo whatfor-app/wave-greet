@@ -1,10 +1,17 @@
-"""Sustained-motion camera show: brief motion is a false positive, motion
-that stays on is someone actually at the door.
+"""Camera show on the bedroom Echo, two triggers:
 
-A tiny state machine fed sensor states with timestamps. It runs on its
-own polling thread because the main loop blocks — first waiting for a
-person event, then up to 8s watching for a wave — and a 30s sustained
-check must not depend on either.
+1. Sustained motion (strangers): brief motion is a false positive,
+   motion that stays on >=30s is someone actually at the door.
+   Runs on its own polling thread because the main loop blocks.
+2. Secret-handshake wave (family): show immediately, no 30s wait,
+   so the bedroom sees who is home the moment they wave.
+
+Cooldown decision (deliberate): a wave show BYPASSES the motion-show
+cooldown — family arrival outranks a recent stranger show, and the
+greeting cooldown already limits waves. A wave show DOES refresh
+the shared cooldown, so the sustained-motion path won't redundantly
+re-show the same arrival. Either way, go-home fires
+show_home_after_seconds after the latest successful show.
 """
 from __future__ import annotations
 
@@ -60,6 +67,13 @@ class SustainedMotion:
         self._cooldown_until = now + self.cooldown_seconds
         return True
 
+    def defer(self, now: float, seconds: float) -> None:
+        """Show was blocked/failed downstream: don't strand this
+        episode. Re-fire once the deferral passes if motion is
+        still sustained (double-cooldown stranding fix)."""
+        self._fired_this_episode = False
+        self._cooldown_until = now + max(0.0, seconds)
+
     def on_duration(self, now: float) -> float:
         return 0.0 if self._on_since is None else now - self._on_since
 
@@ -81,15 +95,20 @@ class DelayedHome:
         self.action = action
         self.timer_factory = timer_factory
         self._timer = None
+        self._pending_action = None
         self._lock = threading.Lock()
 
-    def schedule(self) -> bool:
-        """(Re)start the countdown. Returns False when disabled."""
+    def schedule(self, action=None) -> bool:
+        """(Re)start the countdown. Returns False when disabled.
+        Optional per-schedule action (generation-guarded go-home)."""
         with self._lock:
             self._cancel_locked()
             if self.delay_seconds <= 0:
                 return False
-            timer = self.timer_factory(self.delay_seconds, self._fire)
+            self._pending_action = action
+            captured = action
+            timer = self.timer_factory(
+                self.delay_seconds, lambda: self._fire(captured))
             timer.daemon = True
             self._timer = timer
             timer.start()
@@ -104,19 +123,130 @@ class DelayedHome:
             self._timer.cancel()
             self._timer = None
 
-    def _fire(self) -> None:
+    def _fire(self, captured=None) -> None:
         with self._lock:
             self._timer = None
+            action = captured or self._pending_action or self.action
+            if captured is None or captured is self._pending_action:
+                self._pending_action = None
         try:
-            self.action()
+            action()
         except Exception as exc:  # never crash/retry-spam on failure
             log.error("camera go-home failed: %s", exc)
+
+
+
+class CameraShow:
+    """Shared show/go-home controller for motion + wave triggers.
+
+    show_now(reason, bypass_cooldown): motion path respects the
+    shared cooldown; wave path bypasses it (see module docstring)
+    but refreshes it. Failure is logged, never raised, and still
+    consumes cooldown (no retry spam). Dry-run logs and counts as
+    shown so go-home scheduling is exercised in logs.
+    """
+
+    def __init__(self, cfg, ha, state: dict | None = None,
+                 clock=time.monotonic, timer_factory=threading.Timer):
+        self.cfg = cfg
+        self.ha = ha
+        self.state = state
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._cooldown_until = 0.0
+        self._show_gen = 0  # go-home generation guard
+        self.home_timer = DelayedHome(cfg.show_home_after_seconds,
+                                      self._go_home,
+                                      timer_factory=timer_factory)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg.show_camera_media_player)
+
+    def _stamp(self, key):
+        if self.state is not None:
+            from datetime import datetime
+            self.state[key] = datetime.now().isoformat(timespec="seconds")
+
+    def cooldown_remaining(self) -> float:
+        with self._lock:
+            return max(0.0, self._cooldown_until - self.clock())
+
+    def _go_home(self, gen: int | None = None) -> None:
+        if gen is not None and gen != self._show_gen:
+            log.info("stale go-home skipped (newer show since)")
+            return
+        if self.cfg.dry_run:
+            log.info("DRY-RUN would send Echo home: play_media %s %r",
+                     self.cfg.show_camera_media_player,
+                     self.cfg.show_home_command)
+            self._stamp("last_camera_home")
+            return
+        self.ha.echo_custom_command(self.cfg.show_camera_media_player,
+                                    self.cfg.show_home_command)
+        log.info("Echo sent home: %s %r", self.cfg.show_camera_media_player,
+                 self.cfg.show_home_command)
+        self._stamp("last_camera_home")
+
+    def show_now(self, reason: str = "motion",
+                 bypass_cooldown: bool = False) -> bool:
+        if not self.enabled:
+            log.info("camera show (%s) skipped: "
+                     "WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER not set", reason)
+            return False
+        # Serialized: concurrent wave+motion shows cannot complete
+        # out of order and schedule go-home backwards.
+        with self._lock:
+            now = self.clock()
+            if not bypass_cooldown and now < self._cooldown_until:
+                log.info("camera show (%s) skipped: cooldown %.0fs left "
+                         "(recent show)", reason,
+                         self._cooldown_until - now)
+                return False
+            # Consume/refresh cooldown up front, even on failure.
+            self._cooldown_until = now + float(
+                self.cfg.show_cooldown_seconds)
+            shown = False
+            try:
+                if self.cfg.dry_run:
+                    log.info("DRY-RUN would show camera (%s): play_media %s %r",
+                             reason, self.cfg.show_camera_media_player,
+                             self.cfg.show_camera_command)
+                    shown = True
+                else:
+                    self.ha.show_camera(self.cfg.show_camera_media_player,
+                                        self.cfg.show_camera_command)
+                    log.info("camera show sent (%s) to %s: %r", reason,
+                             self.cfg.show_camera_media_player,
+                             self.cfg.show_camera_command)
+                    shown = True
+            except Exception as exc:  # isolated: never blocks other legs
+                log.error("camera show (%s) failed: %s", reason, exc)
+            if shown:
+                self._show_gen += 1
+                gen = self._show_gen
+                self._stamp("last_camera_show")
+                if reason == "wave":
+                    self._stamp("last_wave_camera_show")
+                try:
+                    if self.home_timer.schedule(
+                            action=lambda: self._go_home(gen)):
+                        log.info("Echo will go home in %.0fs (%r)",
+                                 self.cfg.show_home_after_seconds,
+                                 self.cfg.show_home_command)
+                except Exception as exc:  # timer failure must not wedge
+                    log.error("go-home scheduling failed: %s", exc)
+            return shown
+
+    def cancel_home(self) -> None:
+        self.home_timer.cancel()
 
 
 def start_show_camera_thread(cfg, ha, state: dict | None = None,
                              clock=time.monotonic,
                              stop_event: threading.Event | None = None,
-                             timer_factory=threading.Timer):
+                             timer_factory=threading.Timer,
+                             controller: CameraShow | None = None):
     """Poll the motion sensor and show the camera on sustained motion.
 
     Returns the thread, or None when disabled (no media player set).
@@ -132,23 +262,8 @@ def start_show_camera_thread(cfg, ha, state: dict | None = None,
                               cfg.show_cooldown_seconds,
                               cfg.person_sensor_on_state)
     stop = stop_event or threading.Event()
-
-    def go_home() -> None:
-        if cfg.dry_run:
-            log.info("DRY-RUN would send Echo home: play_media %s %r",
-                     cfg.show_camera_media_player, cfg.show_home_command)
-            return
-        ha.echo_custom_command(cfg.show_camera_media_player,
-                               cfg.show_home_command)
-        log.info("Echo sent home: %s %r", cfg.show_camera_media_player,
-                 cfg.show_home_command)
-        if state is not None:
-            from datetime import datetime
-            state["last_camera_home"] = datetime.now().isoformat(
-                timespec="seconds")
-
-    home_timer = DelayedHome(cfg.show_home_after_seconds, go_home,
-                             timer_factory=timer_factory)
+    show = controller or CameraShow(cfg, ha, state, clock=clock,
+                                    timer_factory=timer_factory)
 
     def loop() -> None:
         log.info("sustained-motion camera show armed: sensor=%s "
@@ -168,32 +283,20 @@ def start_show_camera_thread(cfg, ha, state: dict | None = None,
                 log.info("motion sustained %.0fs; showing camera on %s",
                          tracker.on_duration(now),
                          cfg.show_camera_media_player)
-                shown = False
-                if cfg.dry_run:
-                    log.info("DRY-RUN would show camera: play_media %s %r",
-                             cfg.show_camera_media_player,
-                             cfg.show_camera_command)
-                    shown = True
-                else:
-                    try:
-                        ha.show_camera(cfg.show_camera_media_player,
-                                       cfg.show_camera_command)
-                        log.info("camera show sent to %s: %r",
-                                 cfg.show_camera_media_player,
-                                 cfg.show_camera_command)
-                        shown = True
-                    except Exception as exc:
-                        log.error("camera show failed: %s", exc)
-                if shown and home_timer.schedule():
-                    log.info("Echo will go home in %.0fs (%r)",
-                             cfg.show_home_after_seconds,
-                             cfg.show_home_command)
-                if state is not None:
-                    from datetime import datetime
-                    state["last_camera_show"] = datetime.now().isoformat(
-                        timespec="seconds")
+                # Shared cooldown: a recent wave show already put the
+                # camera up for this arrival — don't re-show. If
+                # blocked/failed, defer the tracker so a lingering
+                # stranger is not stranded by double cooldowns.
+                try:
+                    shown = show.show_now(reason="motion",
+                                          bypass_cooldown=False)
+                except Exception as exc:
+                    log.error("motion camera show failed: %s", exc)
+                    shown = False
+                if not shown:
+                    tracker.defer(now, show.cooldown_remaining() or 30.0)
             stop.wait(cfg.poll_interval_seconds)
-        home_timer.cancel()
+        show.cancel_home()
 
     thread = threading.Thread(target=loop, daemon=True, name="show-camera")
     thread.start()

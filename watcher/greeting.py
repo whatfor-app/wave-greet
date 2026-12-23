@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 from datetime import datetime
 
@@ -22,27 +23,27 @@ BANDS = ("morning", "afternoon", "evening", "night")
 VARIANTS: dict[str, list[str]] = {
     "morning": [
         "Good morning, {name}. It's {time}.",
-        "Morning, {name}! It's {time}.",
+        "Morning, {name}! Secret handshake received — it's {time}.",
         "Good morning, {name}. Lovely to see you at {time}.",
         "Rise and shine, {name}. It's {time}.",
     ],
     "afternoon": [
         "Good afternoon, {name}. It's {time}.",
         "Afternoon, {name}! It's {time}.",
-        "Good afternoon, {name}. Nice wave — it's {time}.",
+        "Good afternoon, {name}. Nice wave — secret handshake accepted, it's {time}.",
         "Hello, {name}. It's {time} this afternoon.",
     ],
     "evening": [
         "Good evening, {name}. It's {time}.",
-        "Evening, {name}! It's {time}.",
-        "Welcome home, {name}. It's {time}.",
+        "Evening, {name}! Secret handshake accepted — it's {time}.",
+        "Welcome home, {name}. One of us is home — it's {time}.",
         "Good evening, {name}. Nice to see you at {time}.",
     ],
     "night": [
         "Good night, {name}. It's {time}.",
         "Still up, {name}? It's {time}.",
         "Hello, night owl. It's {time}, {name}.",
-        "Welcome home, {name}. It's {time}.",
+        "Welcome home, {name}. Secret handshake at this hour — it's {time}.",
     ],
 }
 
@@ -51,6 +52,34 @@ WEEKEND_VARIANTS: dict[str, list[str]] = {
     "morning": ["Good morning, {name}. Happy weekend — it's {time}."],
     "afternoon": ["Good afternoon, {name}. Enjoying the weekend? It's {time}."],
 }
+
+# Bedroom/second-Echo alert: the wave IS the secret handshake —
+# only the household knows it, so the waver is family. Warm and
+# personal, but never a name: anyone in the household may wave.
+WAVE_ALERT_VARIANTS = [
+    "Secret handshake at the gate — one of us is home!",
+    "The wave! One of ours is at the gate.",
+    "Secret handshake received — family at the front gate!",
+    "That's our wave — one of us is outside the main door!",
+]
+
+
+def wave_alert_message(index: int = 0) -> str:
+    return WAVE_ALERT_VARIANTS[index % len(WAVE_ALERT_VARIANTS)]
+
+
+def render_template(template: str, name: str, time_str: str) -> str:
+    """Render {name}/{time}; blank name drops the name cleanly
+    ("Welcome home, {name}." -> "Welcome home.") so the default
+    greeting assumes nobody in particular is waving."""
+    name = (name or "").strip()
+    if name:
+        return template.format(name=name, time=time_str)
+    text = re.sub(r",\s*\{name\}", "", template)
+    text = re.sub(r"\s*\{name\}\s*", " ", text)
+    text = re.sub(r"\s+([.!?])", r"\1", text)
+    return text.format(name="", time=time_str).strip()
+
 
 # HA weather condition -> spoken adjective.
 CONDITIONS = {
@@ -200,9 +229,9 @@ class SmartGreeter:
     def greet(self, now: datetime | None = None) -> str:
         now = now or datetime.now()
         if not getattr(self.cfg, "smart_greeting", True):
-            return self.cfg.greeting_template.format(
-                name=self.cfg.greeting_name,
-                time=now.strftime("%I:%M %p").lstrip("0"))
+            return render_template(
+                self.cfg.greeting_template, self.cfg.greeting_name,
+                now.strftime("%I:%M %p").lstrip("0"))
 
         band = band_for_hour(now.hour)
         pool = list(VARIANTS[band])
@@ -211,9 +240,9 @@ class SmartGreeter:
         choices = [t for t in pool if t != self._last_template] or pool
         template = self.rng.choice(choices)
         self._last_template = template
-        message = template.format(
-            name=self.cfg.greeting_name,
-            time=now.strftime("%I:%M %p").lstrip("0"))
+        message = render_template(
+            template, self.cfg.greeting_name,
+            now.strftime("%I:%M %p").lstrip("0"))
 
         first_today = self._last_greeting_date != now.date()
         self._last_greeting_date = now.date()

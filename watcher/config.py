@@ -2,6 +2,7 @@
 the shipped example; the real token lives in your local .env / config copy."""
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -19,6 +20,10 @@ class Config:
     person_sensor_entity: str = ""       # e.g. binary_sensor.tapo_person
     person_sensor_on_state: str = "on"
     alexa_notify_entity: str = ""        # e.g. notify.alexa_media_echo_dot
+    # Optional bedroom/second Echo: IMMEDIATE family alert on an
+    # accepted wave ("Secret handshake at the gate — one of us is
+    # home!") while main greeting stays delayed. Blank = disabled.
+    wave_alert_notify_entity: str = ""   # e.g. notify.bedroom_echo_announce
     presence_entity: str = ""            # optional, e.g. person.you
     presence_required_state: str = "home"
     # Camera frames: exactly one of rtsp_url / use_ha_camera_proxy
@@ -36,7 +41,7 @@ class Config:
     sample_fps: float = 6.0
     frame_max_width: int = 640        # downscale before Pose (0 = native)
     use_ha_camera_stream: bool = True  # MJPEG stream; snapshots are fallback
-    greeting_name: str = "friend"
+    greeting_name: str = ""              # blank = nameless greeting (anyone may wave)
     greeting_template: str = "Welcome home, {name}. It's {time}."
     smart_greeting: bool = True       # time-of-day; weather morning-first only, indoor temp on arrival
     weather_entity: str = ""          # blank = auto-discover first weather.*
@@ -63,15 +68,32 @@ class Config:
             out.append("person_sensor_entity is not set")
         if self.alexa_notify_entity in PLACEHOLDERS:
             out.append("alexa_notify_entity is not set")
+        if self.wave_alert_notify_entity:
+            if self.wave_alert_notify_entity in PLACEHOLDERS:
+                out.append("wave_alert_notify_entity is a placeholder")
+            elif not self.wave_alert_notify_entity.startswith("notify."):
+                out.append("wave_alert_notify_entity must be a notify.* entity")
         if not self.rtsp_url and not (self.use_ha_camera_proxy and self.camera_entity):
             out.append("set rtsp_url, or use_ha_camera_proxy + camera_entity")
         if self.cooldown_seconds < 0:
             out.append("cooldown_seconds must be >= 0")
         if self.greeting_delay_seconds < 0:
             out.append("greeting_delay_seconds must be >= 0")
+        for field_name in ("greeting_delay_seconds", "cooldown_seconds",
+                           "show_after_seconds", "show_cooldown_seconds",
+                           "show_home_after_seconds"):
+            value = getattr(self, field_name)
+            if isinstance(value, float) and not math.isfinite(value):
+                out.append(f"{field_name} must be finite")
         if self.sample_fps <= 0 or self.watch_window_seconds <= 0:
             out.append("sample_fps and watch_window_seconds must be > 0")
         if self.show_camera_media_player:
+            if self.show_camera_media_player in PLACEHOLDERS or \
+                    self.show_camera_media_player.endswith(".CHANGE_ME"):
+                out.append("show_camera_media_player is a placeholder")
+            elif not self.show_camera_media_player.startswith("media_player."):
+                out.append("show_camera_media_player must be a "
+                           "media_player.* entity")
             if self.show_after_seconds <= 0:
                 out.append("show_after_seconds must be > 0")
             if self.show_cooldown_seconds < 0:
@@ -93,7 +115,7 @@ def _coerce(value, current):
         return int(value)
     if isinstance(current, float):
         return float(value)
-    return str(value)
+    return str(value).strip()
 
 
 def load_config(path: str | None = None, env: dict | None = None) -> Config:
