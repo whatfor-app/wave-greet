@@ -6,7 +6,8 @@ from datetime import datetime
 
 from watcher.config import Config, load_config
 from watcher.tamper import (PanAnchor, TamperGuard, TelegramSender,
-                            median_shift, parse_zones, point_in_polygon)
+                            anchor_confidence, median_shift, parse_zones,
+                            point_in_polygon)
 from watcher.wave import Sample
 
 ZONES_JSON = json.dumps([
@@ -33,6 +34,7 @@ class FakeAnchor:
         self.dx, self.dy = dx, dy
         self.confidence = confidence
         self.matched_updates = matched_updates
+        self.last_method = "fake"
     def reset(self):
         pass
     def update(self, frame, t):
@@ -52,7 +54,8 @@ class FakeSender:
 
 def make_guard(sender=None, anchor=None, clock=None, **cfg_kw):
     cfg_kw.setdefault("dry_run", False)
-    cfg = Config(tamper_zones=ZONES_JSON, **cfg_kw)
+    cfg_kw.setdefault("tamper_zones", ZONES_JSON)
+    cfg = Config(**cfg_kw)
     state = {}
     clock = clock or FakeClock()
     guard = TamperGuard(cfg, state, sender=sender or FakeSender(),
@@ -75,6 +78,89 @@ def feed(guard, seconds, start=0.0, fps=6, **kw):
         t = start + i / fps
         guard.observe(None, JPEG, sample(t, **kw), None, t)
     return start + seconds
+
+
+class FakeGray:
+    def __init__(self, ident):
+        self.shape = (180, 320)
+        self.ident = ident
+    def astype(self, dtype):
+        return self
+
+
+class FakeFrame:
+    shape = (180, 320)
+
+
+class FakeKeypoint:
+    def __init__(self, x, y):
+        self.pt = (x, y)
+
+
+class FakeMatch:
+    def __init__(self, i, distance=10):
+        self.queryIdx = i
+        self.trainIdx = i
+        self.distance = distance
+
+
+class FakeORB:
+    def __init__(self, cv2):
+        self._cv2 = cv2
+    def detectAndCompute(self, gray, mask):
+        return self._cv2.orb_results.pop(0)
+
+
+class FakeMatcher:
+    def __init__(self, cv2):
+        self._cv2 = cv2
+    def match(self, prev_des, des):
+        return self._cv2.match_results.pop(0)
+
+
+class FakeCV2:
+    """Scripted cv2 stand-in: ORB results, matcher results and
+    phase-correlation results are queued per update call."""
+    COLOR_BGR2GRAY = 0
+    NORM_HAMMING = 0
+    CV_32F = 0
+
+    def __init__(self):
+        self.orb_results = []
+        self.match_results = []
+        self.phase_results = []
+        self.phase_calls = []      # (prev_gray_id, gray_id)
+        self.orb_kwargs = None
+        self._gray_count = 0
+
+    def resize(self, frame, size):
+        return frame
+
+    def cvtColor(self, small, code):
+        self._gray_count += 1
+        return FakeGray(self._gray_count)
+
+    def ORB_create(self, **kw):
+        self.orb_kwargs = kw
+        return FakeORB(self)
+
+    def BFMatcher(self, norm, crossCheck=True):
+        return FakeMatcher(self)
+
+    def createHanningWindow(self, size, typ):
+        return ("hann", size)
+
+    def phaseCorrelate(self, prev, curr, window):
+        self.phase_calls.append((prev.ident, curr.ident))
+        return self.phase_results.pop(0)
+
+
+def orb_frame(n=30, dx_px=-16, dy_px=4, base_x=100):
+    """(keypoints, descriptors) for a frame whose features sit at
+    base_x + i*5 (+ shift), matching identity-indexed matches."""
+    kp = [FakeKeypoint(base_x + i * 5 + dx_px, 90 + dy_px)
+          for i in range(n)]
+    return kp, object()
 
 
 class TestZones(unittest.TestCase):
@@ -110,13 +196,62 @@ class TestZones(unittest.TestCase):
         pairs = [((0.1 + i * 0.05, 0.2), (0.05 + i * 0.05, 0.22))
                  for i in range(10)]
         pairs += [((0.5, 0.5), (0.9, 0.9))] * 2  # person features
-        dx, dy, inliers = median_shift(pairs)
+        dx, dy, confidence = median_shift(pairs)
         self.assertAlmostEqual(dx, -0.05, places=6)
         self.assertAlmostEqual(dy, 0.02, places=6)
-        self.assertGreater(inliers, 0.8)
+        # Confidence is no longer the raw fraction (10/12 = 0.83):
+        # 10 inliers is not full absolute evidence, so it lands
+        # scoring-grade, just under alert-grade.
+        self.assertGreater(confidence, 0.45)
+        self.assertLess(confidence, 0.60)
 
     def test_median_shift_too_few(self):
         self.assertIsNone(median_shift([((0, 0), (1, 1))] * 3))
+
+    def test_anchor_confidence_absolute_inliers(self):
+        # Many inliers at low fraction still meaningful (night IR /
+        # person-dominated scatter): 30 agreeing features score.
+        self.assertGreaterEqual(anchor_confidence(30, 100), 0.45)
+        self.assertLess(anchor_confidence(30, 100), 0.60)
+        # Few inliers at perfect fraction is NOT certainty.
+        self.assertLess(anchor_confidence(8, 8), 0.60)
+        self.assertGreaterEqual(anchor_confidence(8, 8), 0.45)
+        # Plenty of inliers at high fraction is alert-grade.
+        self.assertGreater(anchor_confidence(40, 50), 0.60)
+        # Tiny consensus never scores, however clean.
+        self.assertLess(anchor_confidence(4, 8), 0.45)
+        self.assertEqual(anchor_confidence(0, 50), 0.0)
+        self.assertEqual(anchor_confidence(0, 0), 0.0)
+
+    def test_median_shift_scattered_matches_still_confident(self):
+        # 24 background inliers + 36 scattered matches (person /
+        # IR noise symmetric around the true shift): old fraction
+        # semantics read 0.40 and rejected; absolute evidence
+        # (24 agreeing) must keep it scoring-grade.
+        pairs = [((0.05 + i * 0.03, 0.2), (0.0 + i * 0.03, 0.22))
+                 for i in range(24)]  # displacement (-0.05, +0.02)
+        for i in range(36):
+            sx = -0.05 + (0.20 if i % 2 else -0.20)
+            sy = 0.02 + (0.15 if i % 3 else -0.15)
+            pairs.append(((0.5, 0.5), (0.5 + sx, 0.5 + sy)))
+        dx, dy, confidence = median_shift(pairs)
+        self.assertAlmostEqual(dx, -0.05, places=6)
+        self.assertAlmostEqual(dy, 0.02, places=6)
+        self.assertGreaterEqual(confidence, 0.45)
+
+    def test_median_shift_perspective_spread_inliers(self):
+        # Pan+tilt: true background displacement varies with depth,
+        # spreading +-0.03 around the median. The old 0.02 tolerance
+        # counted ~none of these as inliers (confidence 0 shape).
+        pairs = []
+        for i in range(25):
+            spread = -0.03 + i * 0.0025  # -0.03 .. +0.03
+            pairs.append(((0.4, 0.4),
+                          (0.4 - 0.06 + spread, 0.4 + 0.02 + spread)))
+        dx, dy, confidence = median_shift(pairs)
+        self.assertAlmostEqual(dx, -0.06, delta=0.01)
+        self.assertAlmostEqual(dy, 0.02, delta=0.01)
+        self.assertGreater(confidence, 0.60)
 
 
 class TestScoring(unittest.TestCase):
@@ -234,13 +369,16 @@ class TestScoring(unittest.TestCase):
              hip=(0.42, 0.6), shoulder=(0.42, 0.35))  # bend continues
         self.assertEqual(guard.finish_episode(), "alerted")
 
-    def test_low_anchor_confidence_downgrades_to_log_only(self):
-        # Moderate confidence scores, but alert needs >=0.60 on the
-        # evidence frame: downgrade to would-alert, nothing sent.
+    def test_low_anchor_confidence_bare_threshold_log_only(self):
+        # Bare-threshold score (sustained reach alone = 4, hand high
+        # so no bend) at moderate confidence: alert needs >=0.60 on
+        # the evidence frame, so downgrade to would-alert.
         sender = FakeSender()
         guard, state, _ = make_guard(
             sender=sender, anchor=FakeAnchor(confidence=0.5))
-        feed(guard, 2.5)
+        feed(guard, 2.5, wrist=(0.2, 0.45), hip=(0.2, 0.6),
+             shoulder=(0.2, 0.35))
+        self.assertEqual(guard._zone_states[0].score, 4)
         self.assertEqual(guard.finish_episode(), "would-alert")
         self.assertEqual(sender.sent, [])
         self.assertIsNotNone(state["last_tamper_would_alert"])
@@ -292,6 +430,9 @@ class TestScoring(unittest.TestCase):
         feed(guard, 9.0)
         self.assertEqual(guard.finish_episode(), "below-threshold")
         self.assertEqual(sender.sent, [])
+        # Scoring gate unchanged by the strong-alert override:
+        # unanchored reach itself never accrues.
+        self.assertEqual(guard._zone_states[0].reach_seconds, 0.0)
 
     def test_shifted_zone_follows_pan(self):
         # Camera panned: zone shifted +0.3 x. Wrist at 0.5 is inside
@@ -308,6 +449,137 @@ class TestScoring(unittest.TestCase):
         for i in range(60):
             guard.observe(None, JPEG, None, None, i / 6)
         self.assertEqual(guard.finish_episode(), "below-threshold")
+
+
+class TestStrongInteractionOverride(unittest.TestCase):
+    """Strong sustained interaction must alert even when anchor
+    confidence collapses to 0 late in the episode (live bug
+    2026-12-23 21:13: score 5/4, confidence 0.00, matched=2,
+    downgraded to would-alert, no Telegram). Shapes are varied
+    per object — shoe cabinet, grey rack, green dustbin (default
+    zones, park framing) — not fitted to any one clip. Pattern:
+    reach scores while anchoring is proven at moderate confidence
+    (0.50: scoring-grade, below alert-grade), then confidence
+    drops to 0 (plain walls / fast pan) while bend+linger accrue
+    pose-relative. Bare-threshold and brief shapes stay silent."""
+
+    def _episode(self, kw, first_seconds, rest_seconds,
+                 first_confidence=0.5):
+        sender = FakeSender()
+        anchor = FakeAnchor(confidence=first_confidence,
+                            matched_updates=2)
+        guard, state, _ = make_guard(sender=sender, anchor=anchor,
+                                     tamper_zones="")
+        feed(guard, first_seconds, start=0.0, **kw)
+        anchor.confidence = 0.0
+        anchor.anchored = False
+        feed(guard, rest_seconds, start=first_seconds, **kw)
+        return guard, sender, state
+
+    def test_shoe_cabinet_sustained_reach_alerts_at_zero_confidence(self):
+        # Hand inside the wooden cabinet (right part of the
+        # shoe_rack zone), sustained reach + bend = 6.
+        kw = dict(wrist=(0.24, 0.80), hip=(0.24, 0.70),
+                  shoulder=(0.24, 0.45))
+        guard, sender, state = self._episode(kw, 2.5, 1.0)
+        zs = guard._zone_states[0]
+        self.assertEqual(zs.zone.name, "shoe_rack")
+        self.assertEqual(zs.score, 6)
+        self.assertEqual(zs.best_confidence, 0.0)
+        self.assertTrue(zs.best_adjacent)
+        self.assertEqual(guard.finish_episode(), "alerted")
+        caption = sender.sent[0][1]
+        self.assertIn("shoe rack interaction", caption)
+        self.assertIn("Score 6/4", caption)
+        self.assertIn("Low anchor confidence 0%", caption)
+        self.assertIn("alerting anyway", caption)
+        self.assertIsNotNone(state["last_tamper_alert"])
+
+    def test_grey_rack_bend_linger_alerts_at_zero_confidence(self):
+        # Grey rack (left part of shoe_rack zone): partial reach,
+        # then bend+linger complete after confidence collapses.
+        kw = dict(wrist=(0.08, 0.85), hip=(0.08, 0.75),
+                  shoulder=(0.08, 0.50))
+        guard, sender, _ = self._episode(kw, 1.0, 8.0)
+        zs = guard._zone_states[0]
+        self.assertEqual(zs.score, 5)
+        self.assertEqual(zs.best_confidence, 0.0)
+        self.assertEqual(guard.finish_episode(), "alerted")
+        self.assertIn("shoe rack interaction", sender.sent[0][1])
+        self.assertIn("Low anchor confidence 0%", sender.sent[0][1])
+
+    def test_green_dustbin_bend_reach_alerts_at_zero_confidence(self):
+        # Green dustbin beside the cabinet (default dustbin zone):
+        # reach-in, bend over the bin, linger at it. Decision state
+        # mirrors the 21:13 log: score 5/4, confidence 0.00,
+        # matched=2, shift (+0.16,-0.13), person adjacent.
+        kw = dict(wrist=(0.36, 0.88), hip=(0.36, 0.80),
+                  shoulder=(0.36, 0.55))
+        guard, sender, _ = self._episode(kw, 1.2, 8.0)
+        zs = guard._zone_states[1]
+        self.assertEqual(zs.zone.name, "dustbin")
+        self.assertEqual(zs.score, 5)
+        self.assertEqual(zs.best_confidence, 0.0)
+        self.assertTrue(zs.best_adjacent)
+        zs.best_shift = (0.16, -0.13)
+        self.assertEqual(guard.finish_episode(), "alerted")
+        self.assertEqual(len(sender.sent), 1)
+        caption = sender.sent[0][1]
+        self.assertIn("dustbin interaction", caption)
+        self.assertIn("Score 5/4", caption)
+        self.assertIn("Anchor confidence 0%", caption)
+        self.assertIn("shift +0.16,-0.13", caption)
+        self.assertIn("Low anchor confidence 0%", caption)
+
+    def test_bare_threshold_zero_confidence_stays_would_alert(self):
+        # Sustained reach alone = bare 4: no override at 0%.
+        sender = FakeSender()
+        anchor = FakeAnchor(confidence=0.5, matched_updates=2)
+        guard, _, _ = make_guard(sender=sender, anchor=anchor)
+        feed(guard, 2.5, wrist=(0.2, 0.45), hip=(0.2, 0.6),
+             shoulder=(0.2, 0.35))
+        zs = guard._zone_states[0]
+        self.assertEqual(zs.score, 4)
+        zs.best_confidence = 0.0
+        self.assertEqual(guard.finish_episode(), "would-alert")
+        self.assertEqual(sender.sent, [])
+
+    def test_strong_wave_exempts_even_at_zero_confidence(self):
+        kw = dict(wrist=(0.36, 0.88), hip=(0.36, 0.80),
+                  shoulder=(0.36, 0.55))
+        guard, sender, _ = self._episode(kw, 1.2, 8.0)
+        guard.clock.t = 9.2  # wave at episode end, near interaction
+        self.assertEqual(guard.finish_episode(wave_detected=True),
+                         "exempt-handshake")
+        self.assertEqual(sender.sent, [])
+
+    def test_dustbin_walk_past_brief_entries_silent(self):
+        # Walking past the bin: two brief wrist entries, no bend /
+        # linger dwell. Silent even with perfect anchoring.
+        sender = FakeSender()
+        guard, _, _ = make_guard(sender=sender, tamper_zones="")
+        kw = dict(wrist=(0.36, 0.88), hip=(0.36, 0.80),
+                  shoulder=(0.36, 0.55))
+        feed(guard, 0.2, start=0.0, **kw)
+        feed(guard, 0.2, start=0.4, wrist=(0.55, 0.75),
+             hip=(0.55, 0.65), shoulder=(0.55, 0.40))
+        feed(guard, 0.2, start=0.8, **kw)
+        self.assertEqual(guard.finish_episode(), "below-threshold")
+        self.assertEqual(sender.sent, [])
+
+    def test_alert_grade_evidence_not_erased_by_later_collapse(self):
+        # Evidence frame at 90% confidence, then confidence
+        # collapses while score stays strong: the good frame (and
+        # its confidence) must survive as the alert evidence.
+        kw = dict(wrist=(0.24, 0.80), hip=(0.24, 0.70),
+                  shoulder=(0.24, 0.45))
+        guard, sender, _ = self._episode(kw, 2.5, 1.0,
+                                         first_confidence=0.9)
+        zs = guard._zone_states[0]
+        self.assertEqual(zs.best_confidence, 0.9)
+        self.assertEqual(guard.finish_episode(), "alerted")
+        self.assertIn("Anchor confidence 90%", sender.sent[0][1])
+        self.assertNotIn("Low anchor confidence", sender.sent[0][1])
 
 
 class TestExemptionCooldown(unittest.TestCase):
@@ -488,6 +760,92 @@ class TestPanAnchor(unittest.TestCase):
     def test_no_frame_unanchored(self):
         anchor = PanAnchor()
         self.assertFalse(anchor.update(None, 0.0))
+
+    def test_orb_strong_skips_phase(self):
+        cv2 = FakeCV2()
+        cv2.orb_results = [orb_frame(dx_px=0, dy_px=0), orb_frame()]
+        cv2.match_results = [[FakeMatch(i) for i in range(30)]]
+        anchor = PanAnchor(cv2_module=cv2)
+        self.assertTrue(anchor.update(FakeFrame(), 0.0))   # reference
+        self.assertEqual(anchor.confidence, 0.0)
+        self.assertTrue(anchor.update(FakeFrame(), 1.0))
+        self.assertEqual(anchor.last_method, "orb")
+        self.assertEqual(cv2.phase_calls, [])  # CPU cap
+        self.assertAlmostEqual(anchor.dx, -16 / 320)
+        self.assertGreater(anchor.confidence, 0.60)
+        self.assertEqual(anchor.matched_updates, 1)
+        # Feature-poor recall: lowered FAST threshold.
+        self.assertLess(cv2.orb_kwargs["fastThreshold"], 20)
+
+    def test_phase_fallback_when_feature_poor(self):
+        # Plain walls: ORB finds <8 keypoints, phase correlation
+        # still estimates the global translation. Response 0.49
+        # maps to confidence sqrt(0.49) = 0.70.
+        cv2 = FakeCV2()
+        few = ([FakeKeypoint(10, 10)] * 3, object())
+        cv2.orb_results = [few, few]
+        cv2.phase_results = [((16.0, -9.0), 0.49)]
+        anchor = PanAnchor(cv2_module=cv2)
+        self.assertTrue(anchor.update(FakeFrame(), 0.0))
+        self.assertTrue(anchor.update(FakeFrame(), 1.0))
+        self.assertEqual(anchor.last_method, "phase")
+        self.assertAlmostEqual(anchor.dx, 0.05)
+        self.assertAlmostEqual(anchor.dy, -0.05)
+        self.assertAlmostEqual(anchor.confidence, 0.70)
+        self.assertEqual(anchor.matched_updates, 1)
+
+    def test_phase_low_response_unanchored_then_reference_refresh(self):
+        cv2 = FakeCV2()
+        few = ([FakeKeypoint(10, 10)] * 3, object())
+        cv2.orb_results = [few, few, few]
+        cv2.phase_results = [((16.0, 0.0), 0.04),   # conf 0.20: fail
+                             ((16.0, 0.0), 0.49)]   # conf 0.70
+        anchor = PanAnchor(cv2_module=cv2)
+        self.assertTrue(anchor.update(FakeFrame(), 0.0))
+        self.assertFalse(anchor.update(FakeFrame(), 1.0))
+        self.assertAlmostEqual(anchor.confidence, 0.20)
+        self.assertEqual(anchor.dx, 0.0)
+        self.assertTrue(anchor.update(FakeFrame(), 2.0))
+        # Reference refreshed on failure: second estimate compares
+        # frame 2->3 (gray ids 2,3), not stale frame 1->3, so one
+        # bad interval cannot lock anchoring out. Gap motion is
+        # lost (only the second step accumulates) and confidence
+        # is discounted 0.70 * 0.90.
+        self.assertEqual(cv2.phase_calls, [(1, 2), (2, 3)])
+        self.assertAlmostEqual(anchor.dx, 0.05)
+        self.assertAlmostEqual(anchor.confidence, 0.63)
+
+    def test_orb_phase_agreement_boosts_confidence(self):
+        # ORB alone: 10 inliers / 12 pairs -> 0.59 (scoring-grade).
+        # Phase agrees on the shift -> combined alert-grade.
+        cv2 = FakeCV2()
+        prev_kp = [FakeKeypoint(100 + i * 5, 90) for i in range(12)]
+        curr_kp = [FakeKeypoint(84 + i * 5, 94) for i in range(10)] + \
+                  [FakeKeypoint(300, 10), FakeKeypoint(20, 170)]
+        cv2.orb_results = [(prev_kp, object()), (curr_kp, object())]
+        cv2.match_results = [[FakeMatch(i) for i in range(12)]]
+        cv2.phase_results = [((-16.0, 4.0), 0.25)]
+        anchor = PanAnchor(cv2_module=cv2)
+        self.assertTrue(anchor.update(FakeFrame(), 0.0))
+        self.assertTrue(anchor.update(FakeFrame(), 1.0))
+        self.assertEqual(anchor.last_method, "orb+phase")
+        self.assertGreater(anchor.confidence, 0.60)
+        self.assertAlmostEqual(anchor.dx, -0.05)
+
+    def test_implausible_phase_step_rejected(self):
+        cv2 = FakeCV2()
+        few = ([FakeKeypoint(10, 10)] * 3, object())
+        cv2.orb_results = [few, few]
+        cv2.phase_results = [((100.0, 0.0), 0.90)]  # dx 0.31 > max
+        anchor = PanAnchor(cv2_module=cv2)
+        self.assertTrue(anchor.update(FakeFrame(), 0.0))
+        self.assertFalse(anchor.update(FakeFrame(), 1.0))
+        self.assertEqual(anchor.dx, 0.0)
+        self.assertEqual(anchor.matched_updates, 0)
+
+    def test_legacy_min_inlier_fraction_kwarg(self):
+        anchor = PanAnchor(min_inlier_fraction=0.5)
+        self.assertEqual(anchor.min_confidence, 0.5)
 
     def test_synthetic_pan_shift(self):
         try:
