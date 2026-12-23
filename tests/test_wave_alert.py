@@ -33,6 +33,7 @@ def announcer(alert=BEDROOM, delay=25, cooldown_seconds=600,
     cfg = Config(dry_run=dry_run, greeting_delay_seconds=delay,
                  alexa_notify_entity=MAIN,
                  wave_alert_notify_entity=alert,
+                 greeting_on_alert_entity=True,  # opt-in dual
                  greeting_name=greeting_name)
     ha = ha or FakeHA()
     greeter = FakeGreeter()
@@ -54,7 +55,9 @@ class TestWaveAlert(unittest.TestCase):
         self.assertEqual(len(FakeTimer.instances), 1)
         self.assertEqual(FakeTimer.instances[0].interval, 25)
         FakeTimer.instances[0].fire()
-        self.assertEqual(ha.spoken[-1], (MAIN, "Welcome home #1"))
+        # Delayed greeting on BOTH Echos, same message.
+        self.assertEqual(ha.spoken[-2:], [(MAIN, "Welcome home #1"),
+                                          (BEDROOM, "Welcome home #1")])
         self.assertIsNotNone(state["last_wave_alert"])
         self.assertIsNotNone(state["last_greeting"])
 
@@ -82,7 +85,8 @@ class TestWaveAlert(unittest.TestCase):
                          WAVE_ALERT_VARIANTS[0])
         ann, ha, *_ = announcer(cooldown_seconds=0, delay=0)
         ann.wave_detected(); ann.wave_detected()
-        alerts = [m for e, m in ha.spoken if e == BEDROOM]
+        alerts = [m for e, m in ha.spoken
+                  if e == BEDROOM and m in WAVE_ALERT_VARIANTS]
         self.assertEqual(alerts, WAVE_ALERT_VARIANTS[:2])
 
     def test_disabled_when_blank(self):
@@ -107,7 +111,9 @@ class TestWaveAlert(unittest.TestCase):
         ann.wave_detected()
         with self.assertLogs("wave-greet", level="ERROR"):
             FakeTimer.instances[0].fire()
-        self.assertEqual(ha.spoken, [(BEDROOM, WAVE_ALERT_VARIANTS[0])])
+        # Main failed; bedroom greeting still spoke.
+        self.assertEqual(ha.spoken, [(BEDROOM, WAVE_ALERT_VARIANTS[0]),
+                                     (BEDROOM, "Welcome home #1")])
         self.assertFalse(ann.pending)
 
     def test_duplicate_wave_single_alert(self):
@@ -117,13 +123,15 @@ class TestWaveAlert(unittest.TestCase):
         self.assertFalse(ann.wave_detected())  # pending guard
         self.assertEqual(len([1 for e, _ in ha.spoken if e == BEDROOM]), 1)
         FakeTimer.instances[0].fire()
-        self.assertEqual(len(ha.spoken), 2)
+        self.assertEqual(len(ha.spoken), 3)  # alert + greeting x2
 
     def test_cooldown_wave_no_alert(self):
         ann, ha, greeter, state, clock = announcer(delay=0)
         ann.wave_detected()
         self.assertFalse(ann.wave_detected())  # cooldown
-        self.assertEqual(len([1 for e, _ in ha.spoken if e == BEDROOM]), 1)
+        alerts = [m for e, m in ha.spoken
+                  if e == BEDROOM and m in WAVE_ALERT_VARIANTS]
+        self.assertEqual(len(alerts), 1)
 
     def test_dry_run_logs_both_speaks_neither(self):
         ann, ha, greeter, state, _ = announcer(dry_run=True)
@@ -140,7 +148,7 @@ class TestWaveAlert(unittest.TestCase):
     def test_zero_delay_alert_then_main(self):
         ann, ha, *_ = announcer(delay=0)
         ann.wave_detected()
-        self.assertEqual([e for e, _ in ha.spoken], [BEDROOM, MAIN])
+        self.assertEqual([e for e, _ in ha.spoken], [BEDROOM, MAIN, BEDROOM])
 
     def test_config_default_env_and_validation(self):
         self.assertEqual(Config().wave_alert_notify_entity, "")

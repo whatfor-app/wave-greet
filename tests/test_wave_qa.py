@@ -69,7 +69,8 @@ class TestTimerWedge(unittest.TestCase):
     def test_greeting_timer_failure_speaks_now_not_wedged(self):
         cfg = Config(dry_run=False, greeting_delay_seconds=25,
                      alexa_notify_entity=MAIN,
-                     wave_alert_notify_entity=BEDROOM)
+                     wave_alert_notify_entity=BEDROOM,
+                     greeting_on_alert_entity=True)
         ha = FakeHA()
         clock = FakeClock()
         ann = GreetingAnnouncer(cfg, ha, FakeGreeter(),
@@ -78,7 +79,7 @@ class TestTimerWedge(unittest.TestCase):
                                 timer_factory=ExplodingTimer)
         with self.assertLogs("wave-greet", level="ERROR"):
             self.assertTrue(ann.wave_detected())
-        self.assertEqual(legs(ha), ["alert", "main"])
+        self.assertEqual(legs(ha), ["alert", "main", "bedroom"])
         self.assertFalse(ann.pending)
         with self.assertLogs("wave-greet", level="ERROR"):
             self.assertTrue(ann.wave_detected())  # not wedged
@@ -116,10 +117,10 @@ class TestDuplicateLifecycle(unittest.TestCase):
         self.assertFalse(home.cancelled)
         home.fire()
         [t for t in FakeTimer.instances if t.interval == 25][0].fire()
-        self.assertEqual(legs(ha), ["alert", "show", "home", "main"])
+        self.assertEqual(legs(ha), ["alert", "show", "home", "main", "bedroom"])
         # Inside cooldown: no second set.
         self.assertFalse(ann.wave_detected())
-        self.assertEqual(len(ha.events), 4)
+        self.assertEqual(len(ha.events), 5)
         # After cooldown: fresh set, alert variant rotated.
         clock.now += 600
         self.assertTrue(ann.wave_detected())

@@ -139,16 +139,40 @@ class TestConfig(unittest.TestCase):
 
 
 class TestShowCameraCall(unittest.TestCase):
-    def test_play_media_custom_payload(self):
+    def test_text_command_is_first_route(self):
+        # Official Alexa Devices: send_text_command, device_id
+        # resolved from the media_player entity via template.
         ha = HAClient("http://127.0.0.1:8123", "token")
         calls = []
         ha.call_service = lambda d, s, data: calls.append((d, s, data))
-        ha.show_camera("media_player.bedroom_show", "Show front door")
-        self.assertEqual(calls, [("media_player", "play_media", {
+        ha.render_template = lambda t: "device123"
+        route = ha.show_camera("media_player.bedroom_show",
+                               "Show front door")
+        self.assertEqual(route, "alexa-devices-text-command")
+        self.assertEqual(calls, [("alexa_devices", "send_text_command", {
+            "device_id": "device123",
+            "text_command": "Show front door",
+        })])
+
+    def test_play_media_custom_is_legacy_fallback(self):
+        # Alexa Media Player route, only after text command fails
+        # (live 2026-12-23: official integration 500s on "custom").
+        ha = HAClient("http://127.0.0.1:8123", "token")
+        calls = []
+        def call(d, s, data):
+            calls.append((d, s, data))
+            if d == "alexa_devices":
+                raise HAError("HTTP 400 no such service")
+        ha.call_service = call
+        ha.render_template = lambda t: "device123"
+        route = ha.show_camera("media_player.bedroom_show",
+                               "Show front door")
+        self.assertEqual(route, "alexa-media-player-custom")
+        self.assertEqual(calls[-1], ("media_player", "play_media", {
             "entity_id": "media_player.bedroom_show",
             "media_content_id": "Show front door",
             "media_content_type": "custom",
-        })])
+        }))
 
 
 class FakeHA:
@@ -162,14 +186,14 @@ class FakeHA:
     def get_state(self, entity_id):
         return self.states.pop(0) if self.states else "off"
 
-    def show_camera(self, media_player, command):
+    def show_camera(self, media_player, command, **kw):
         if self.fail_show:
             raise HAError("POST /api/services/media_player/play_media "
                           "failed: HTTP 400 Bad Request: nope")
         self.shown.append((media_player, command))
         self.commands.append((media_player, command))
 
-    def echo_custom_command(self, media_player, command):
+    def echo_custom_command(self, media_player, command, **kw):
         if self.fail_home:
             raise HAError("POST /api/services/media_player/play_media "
                           "failed: HTTP 400 Bad Request: nope")

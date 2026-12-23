@@ -26,17 +26,22 @@ class FakeHA:
         self.fail_legs = set(fail_legs)
 
     def speak(self, entity, message):
-        leg = "alert" if entity == BEDROOM else "main"
-        if leg in self.fail_legs:
+        if entity == BEDROOM:
+            # Immediate alert vs delayed greeting on same Echo.
+            leg = "bedroom" if message.startswith("Welcome") else "alert"
+        else:
+            leg = "main"
+        if leg in self.fail_legs or (leg == "bedroom"
+                                     and "alert" in self.fail_legs):
             raise HAError(f"boom {leg}")
         self.events.append((leg, entity, message))
 
-    def show_camera(self, entity, command):
+    def show_camera(self, entity, command, **kw):
         if "show" in self.fail_legs:
             raise HAError("boom show")
         self.events.append(("show", entity, command))
 
-    def echo_custom_command(self, entity, command):
+    def echo_custom_command(self, entity, command, **kw):
         if "home" in self.fail_legs:
             raise HAError("boom home")
         self.events.append(("home", entity, command))
@@ -52,7 +57,8 @@ def rig(ha=None, dry_run=False, delay=25, cooldown_seconds=600,
                  show_camera_command="Show front door",
                  show_home_after_seconds=home_after,
                  show_home_command="Go home",
-                 show_cooldown_seconds=300)
+                 show_cooldown_seconds=300,
+                 greeting_on_alert_entity=True)  # opt-in dual
     ha = ha or FakeHA()
     clock = FakeClock()
     state = {"last_greeting": None}
@@ -90,14 +96,14 @@ class TestWaveShow(unittest.TestCase):
         self.assertEqual(legs(ha), ["alert", "show", "home"])
         self.assertEqual(ha.events[-1], ("home", PLAYER, "Go home"))
         greeting_timer().fire()
-        self.assertEqual(legs(ha), ["alert", "show", "home", "main"])
+        self.assertEqual(legs(ha), ["alert", "show", "home", "main", "bedroom"])
 
     def test_no_player_no_show_alert_and_greeting_unaffected(self):
         ann, ha, *_ = rig(player="")
         ann.wave_detected()
         self.assertEqual(legs(ha), ["alert"])
         greeting_timer().fire()
-        self.assertEqual(legs(ha), ["alert", "main"])
+        self.assertEqual(legs(ha), ["alert", "main", "bedroom"])
 
     def test_no_alert_entity_show_still_fires(self):
         ann, ha, *_ = rig(alert="")
@@ -120,14 +126,15 @@ class TestWaveShow(unittest.TestCase):
         # Failed show schedules no go-home.
         self.assertEqual([t.interval for t in FakeTimer.instances], [25])
         greeting_timer().fire()
-        self.assertEqual(legs(ha), ["alert", "main"])
+        self.assertEqual(legs(ha), ["alert", "main", "bedroom"])
 
     def test_greeting_failure_alert_and_show_already_done(self):
         ann, ha, *_ = rig(ha=FakeHA(fail_legs={"main"}))
         ann.wave_detected()
         with self.assertLogs("wave-greet", level="ERROR"):
             greeting_timer().fire()
-        self.assertEqual(legs(ha), ["alert", "show"])
+        # Main failed; bedroom greeting still spoke (isolation).
+        self.assertEqual(legs(ha), ["alert", "show", "bedroom"])
         self.assertFalse(ann.pending)
 
     def test_home_failure_isolated(self):
@@ -136,7 +143,7 @@ class TestWaveShow(unittest.TestCase):
         with self.assertLogs("wave-greet", level="ERROR"):
             home_timer().fire()
         greeting_timer().fire()
-        self.assertEqual(legs(ha), ["alert", "show", "main"])
+        self.assertEqual(legs(ha), ["alert", "show", "main", "bedroom"])
 
     def test_duplicate_wave_single_set(self):
         ann, ha, show, state, clock = rig(cooldown_seconds=0)
