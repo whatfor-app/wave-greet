@@ -93,7 +93,7 @@ class TestGreeting(unittest.TestCase):
     def test_tc18_render(self):
         cfg = Config()
         msg = render_greeting(cfg, datetime(2026, 12, 22, 19, 5))
-        self.assertEqual(msg, "Welcome home, friend. It's 7:05 PM.")
+        self.assertEqual(msg, "Welcome home. It's 7:05 PM.")  # nameless default
 
 
 if __name__ == "__main__":
