@@ -456,3 +456,35 @@
   default-zone geometry). NOT verified live yet: real no-wave rack
   rummage alerting, neighbours/family pass staying silent, ORB
   confidence distribution on real pan/night.
+
+## Stranger linger alert (built 2026-12-23, local, not published)
+- User chose it from door-native menu. Defaults, zero new required
+  env: pose present >=60s, no handshake episode/+-3min -> Telegram
+  photo via tamper sender (no env = log-only would-alert), caption
+  duration + mostly-still/moving. Optional Echo announce env
+  WAVE_GREET_LINGER_ALERT_NOTIFY_ENTITY blank default (Telegram
+  only); if set, speaks once per alert, failure-isolated.
+  WAVE_GREET_LINGER_ENABLED default true, _SECONDS default 60,
+  _COOLDOWN_SECONDS default 600.
+- Presence segments (watcher/linger.py): gap >5s closes segment
+  (leave/re-enter or second passer-by restarts timer), body-centre
+  jump >0.12 near-consecutive closes segment (identity switch can't
+  stitch two people), pose dropout <=5s tolerated. Motion latch
+  with no pose never counts. Duration primary; stillness caption
+  only, corridor back-and-forth 60s alerts.
+- Watch: episode cap = linger_seconds+15 (75 default) only while
+  pose present, early end person gone 8s; tamper-only keeps 30s/
+  gone-4s; wave/tamper unchanged, handshake exempts both. CPU caps
+  unchanged (same 6fps sampling, evidence frame refreshed 5s).
+  Health last_linger_alert/would_alert + linger_guard state;
+  below-threshold duration/segments/gap/jump resets logged.
+- Tests: 28 new in tests/test_linger.py (59s silent, 60/61s alert
+  +caption/photo/state, neighbours pass, delivery stop, back-forth
+  moving caption, latch no pose, gap reset, dropout tolerated,
+  identity-jump no stitch, long segment then new person, wave/
+  3min/over-3min handshake, cooldown, log-only, dry-run, telegram
+  + echo failure isolation, echo once/default-off, disabled, watch
+  seconds + extend-gone-8s, config defaults/env/validation).
+- NOT verified live: real 60s linger alerting with photo, family
+  arrival+shoes under 60s staying silent, neighbours pass, pose
+  dropout/jump rates on real pan/night feed.

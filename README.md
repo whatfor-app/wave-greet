@@ -347,6 +347,41 @@ episode end (person gone or 30 s cap) so a wave later in the visit
 still exempts.
 
 
+## Stranger linger alert (Telegram)
+
+An unknown person who stays in the corridor **60 s+** without the
+secret-handshake wave gets a Telegram photo alert — same bot env as
+the tamper guard, zero new required env. No Telegram env = log-only
+`linger WOULD-ALERT ...`. Caption gives duration and whether they
+were mostly still or moving around; walking back and forth for 60 s
+still counts. Family handshake in the visit (or within 3 minutes)
+exempts. 10-minute cooldown.
+
+Presence is pose-based, tracked in segments: neighbours walking past
+(<20 s), a brief delivery stop, and motion-sensor latch with nobody
+in frame never alert. A presence gap over 5 s (left and re-entered,
+or a second passer-by) starts a fresh timer, and a body-centre jump
+(pose switching identity between people) does the same — two
+people's timers never stitch together. Short pose dropouts (<=5 s)
+don't reset. The episode watch extends to 75 s only while a person
+is actually present and ends 8 s after they leave, so motion false
+positives still end at the normal window.
+
+Tuning (CasaOS env, all optional): `WAVE_GREET_LINGER_SECONDS`
+(default 60), `WAVE_GREET_LINGER_COOLDOWN_SECONDS` (default 600),
+`WAVE_GREET_LINGER_ENABLED=false` pauses it. Optional Echo announce:
+set `WAVE_GREET_LINGER_ALERT_NOTIFY_ENTITY=notify.bedroom_echo_announce`
+to also speak "Someone has been at the gate for N seconds" once per
+alert; blank (default) = Telegram only. Health stamps:
+`last_linger_alert` / `last_linger_would_alert`. Below-threshold
+episodes log `linger: below threshold duration=...` for calibration.
+
+Honest limits: single-person pose — if two people linger together,
+the timer follows whichever body pose tracks. Alert lands at episode
+end (person gone 8 s, or the 75 s watch cap) so a wave later in the
+visit still exempts; someone still standing there at the cap alerts
+then. It says "unknown person", never who they are.
+
 ## Future gestures (not in v1)
 Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
 AirHarp-style controls. Wave first, prove it on your camera, then cook.

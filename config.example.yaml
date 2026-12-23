@@ -70,3 +70,11 @@ tamper_cooldown_seconds: 600
 # sustained reach >=2s body-adjacent, or reach>=0.8s+bend>=2s, or
 # bend+linger>=8s; brief entries never alert.
 # tamper_zones: '[{"name":"shoe_rack","polygon":[[0.01,0.62],[0.30,0.62],[0.30,0.98],[0.01,0.98]]},{"name":"dustbin","polygon":[[0.30,0.70],[0.42,0.70],[0.42,0.98],[0.30,0.98]]}]'  # MUST calibrate from park snapshot; blank = these defaults
+
+# Stranger linger (unknown person in corridor >=60s, no handshake
+# -> Telegram photo, same bot env as tamper; no env = log-only).
+# Zero new required env. Optional Echo announce blank = off.
+linger_enabled: true
+linger_seconds: 60
+linger_cooldown_seconds: 600
+# linger_alert_notify_entity: "notify.bedroom_echo_announce"
