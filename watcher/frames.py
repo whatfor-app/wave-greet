@@ -108,12 +108,18 @@ class PoseTracker:
             return None, None
         lm = result.pose_landmarks.landmark
 
+        body_x = (lm[LEFT_SHOULDER].x + lm[RIGHT_SHOULDER].x) / 2
+        body_y = (lm[LEFT_SHOULDER].y + lm[RIGHT_SHOULDER].y) / 2
+        shoulder_width = abs(lm[LEFT_SHOULDER].x - lm[RIGHT_SHOULDER].x)
+
         def make(wrist: int, shoulder: int, elbow: int, hip: int) -> Sample:
             return Sample(t=t, wrist_x=lm[wrist].x, wrist_y=lm[wrist].y,
                           shoulder_y=lm[shoulder].y, elbow_y=lm[elbow].y,
                           shoulder_x=lm[shoulder].x,
                           hip_x=lm[hip].x, hip_y=lm[hip].y,
-                          nose_y=lm[NOSE].y,
+                          nose_y=lm[NOSE].y, nose_x=lm[NOSE].x,
+                          body_x=body_x, body_y=body_y,
+                          shoulder_width=shoulder_width,
                           visibility=getattr(lm[wrist], "visibility", 1.0))
 
         return (make(LEFT_WRIST, LEFT_SHOULDER, LEFT_ELBOW, LEFT_HIP),
