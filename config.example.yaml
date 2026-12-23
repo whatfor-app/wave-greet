@@ -46,3 +46,13 @@ wave:
   min_raised_fraction: 0.5
   min_visibility: 0.5
   smoothing: 2
+
+# Tamper guard (shoe rack / dustbin interaction -> Telegram photo).
+# Alert always; handshake wave same episode/+-3min exempts. No
+# telegram token/chat_id = log-only would-alert (calibration week).
+# Token/chat_id via CasaOS env ONLY (WAVE_GREET_TELEGRAM_BOT_TOKEN /
+# WAVE_GREET_TELEGRAM_CHAT_ID) — never commit real values.
+tamper_enabled: true
+tamper_watch_seconds: 30      # extended episode watch cap
+tamper_cooldown_seconds: 600
+# tamper_zones: '[{"name":"shoe_rack","polygon":[[0.02,0.45],[0.38,0.45],[0.38,0.95],[0.02,0.95]]},{"name":"dustbin","polygon":[[0.62,0.55],[0.86,0.55],[0.86,0.95],[0.62,0.95]]}]'  # MUST calibrate from park snapshot; blank = these defaults

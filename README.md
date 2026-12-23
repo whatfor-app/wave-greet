@@ -231,6 +231,64 @@ thread, so it works while a wave watch is in progress. If you had an
 Alexa routine showing the camera on *any* motion, disable it — this
 replaces it. In dry-run it only logs.
 
+## Tamper guard — shoe rack / dustbin interaction alert (Telegram)
+
+Someone handling the shoe racks or dustbin **without** the secret
+handshake wave gets a Telegram photo alert. Family wave in the same
+visit (or within 3 minutes) exempts — always alert otherwise, day or
+night. Caption says "interacting", never "stealing": the photo shows
+what happened, pose can't tell taking a shoe from placing one.
+
+How it scores an episode (watch extends to 30 s while a person is
+present; motion with nobody there ends at the normal 8 s window):
+wrist reach-in to a zone (3 pts), bend/low-reach at the zone (2),
+lingering stationary at the zone 8 s+ (2); alert at 3. Walking past
+the racks scores nothing. The camera pans to keep the person centred,
+so zones are anchored by background feature shift (ORB, ~2 fps);
+frames that can't be anchored never score reach-in, and pose-relative
+signals from them are capped below the alert threshold.
+
+**Safe default: log-only.** With no Telegram env set, the guard logs
+`tamper WOULD-ALERT ...` and sends nothing — run it that way for a
+calibration week and check the logs against real visits. To go live,
+add both in CasaOS env (never in chat, never in this repo):
+
+```
+WAVE_GREET_TELEGRAM_BOT_TOKEN=<your bot token>
+WAVE_GREET_TELEGRAM_CHAT_ID=<your chat id>
+```
+
+Bot is standalone (not in HA): the container calls the Telegram Bot
+API `sendPhoto` directly with the best in-hand frame, zone outlined.
+Token is never logged. 10-minute cooldown between alerts. Dry-run
+also logs only. `WAVE_GREET_TAMPER_ENABLED=false` turns it off.
+
+### Calibration (required before going live)
+
+Default zones are a rough guess from the corridor layout (racks along
+the wall, dustbin near the door) and **must** be calibrated:
+
+1. Let the camera settle at its park/home framing, corridor empty.
+   Take a snapshot (Tapo app or HA camera entity).
+2. Note each zone's corners as fractions of width/height (0..1,
+   origin top-left): e.g. rack from x 0.02-0.38, y 0.45-0.95.
+3. Set `WAVE_GREET_TAMPER_ZONES` in CasaOS env to JSON, e.g.
+   `[{"name":"shoe_rack","polygon":[[0.02,0.45],[0.38,0.45],[0.38,0.95],[0.02,0.95]]},{"name":"dustbin","polygon":[[0.62,0.55],[0.86,0.55],[0.86,0.95],[0.62,0.95]]}]`
+4. Walk-test in log-only mode: family arrive+wave+shoes (exempt log),
+   no-wave rummage at rack (would-alert), delivery walk-past
+   (nothing). Tune polygons until logs match reality, then add the
+   Telegram env.
+
+Honest limits: zones are anchored relative to the episode's first
+frame, so if the camera starts an episode already panned away from
+park framing, zone placement is off by that offset (anchoring tracks
+*changes* during the episode). Object-moved/toppled detection is not
+in this MVP (needs park-position comparison; see TAMPER_DESIGN.md).
+Single-person pose: a second person may be missed. Alert lands at
+episode end (person gone or 30 s cap) so a wave later in the visit
+still exempts.
+
+
 ## Future gestures (not in v1)
 Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
 AirHarp-style controls. Wave first, prove it on your camera, then cook.

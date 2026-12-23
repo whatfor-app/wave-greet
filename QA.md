@@ -323,3 +323,36 @@
   on same bedroom Echo (cut-off/overlay), stream load within 15s
   home window, wife-wave nameless (greeting-name env unset),
   stranger 30s show unchanged, old instant-motion routine off.
+
+## Tamper guard MVP (2026-12-23)
+- Decisions: Telegram bot standalone -> direct Bot API sendPhoto
+  from docker (token+chat_id CasaOS env only, never logged/repo);
+  alert ALWAYS; secret-handshake wave same episode/+-3min exempts.
+  No telegram env = log-only would-alert (calibration week default).
+- Scoring per zone: reach-in 3 (wrist in anchored zone >=0.8s or
+  >=2 entries), bend/low-reach 2 (>=1.5s low hand, body adjacent),
+  linger 2 (>=8s near-stationary adjacent); threshold 3. Extended
+  watch to tamper_watch_seconds (30) only while person present
+  (extend_check ends motion false positives at the 8s wave window).
+  Decision at episode end so a later wave in the visit exempts.
+- Pan anchoring: ORB background shift (~2fps, 320px grey, median
+  displacement, inlier gate) translates zones; unanchored frames
+  score no reach and pose-relative points cap at threshold-1.
+  Person-centred framing: bend/linger are pose-relative (hip centre
+  adjacency, wrist vs hip height) and survive pan.
+- Tests: 35 new in tests/test_tamper.py (zone parse/validation,
+  point-in-polygon, median shift vs person outliers, reach/walk-past/
+  brief-touch/two-entries/bend+linger/linger-alone/unanchored-cap/
+  pan-shifted zone/no-person, handshake same-episode/+-3min/expired,
+  cooldown, log-only no-env + dry-run, telegram failure isolation,
+  disabled/bad-zones, extend-watch, mocked sendPhoto payload +
+  token-not-in-body/error, config env/half-telegram/bad zones,
+  ORB synthetic pan — skipped where cv2 absent, runs in Docker).
+- QA-found bugs fixed during build: signal points awarded repeatedly
+  (dedupe by signal key, not reason string); linger timer falsy-zero
+  (`since or t` with since=0.0).
+- NOT verified live: ORB anchoring on real Tapo pan/night IR (cv2
+  absent on dev VM; synthetic test only), default zone placement vs
+  real park framing (calibration required), Telegram delivery to his
+  bot, family no-wave rack use false-alert rate, CPU cost of 30s
+  extended watch on the NAS, episode-start already-panned offset.
