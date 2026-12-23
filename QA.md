@@ -395,3 +395,29 @@
   as "front door"), template device_id resolution with his token,
   dual greeting heard. No user setup expected; routine button is
   optional fallback only.
+
+## False-positive wave (live 2026-12-23 14:10 IST)
+- Live: neighbours walking past (man holding child's hand + others),
+  nobody waved, camera panning fast, single-person pose mixing
+  people. Log: wave seen early 4.6s, is_wave=True reversals=2
+  raised=0.50, Lgeom[min_wrist_y=0.35 shoulder_y=0.36 elbow_y=0.42
+  nose_y=0.29], 23L/23R samples 6.1fps.
+- Real wave same day 13:25: 1.5s, reversals=2, raised=0.88,
+  Rgeom[wrist_y=0.51 shoulder_y=0.57 elbow_y=0.60 nose_y=0.50].
+- Fix, tuned from those two points: min_raised_fraction 0.5->0.60,
+  early-exit 0.65; head-height gate (wrist_y <= nose_y+0.045 for
+  >=35% of segment; real diff 0.01, false 0.06); swing amplitude
+  >=30% of shoulder width when known; body-centre continuity split
+  on jump >0.12 (identity switch cannot stitch two people; wave
+  after a switch still counts); median body/pan velocity >0.35
+  frame/s rejected. Chest-height forearm oscillation now rejected
+  by nose gate (bent-elbow head-height wave still passes).
+- Env overrides WAVE_GREET_WAVE_<FIELD> cover all new thresholds.
+- Tests: 11 new in tests/test_false_positive_wave.py (neighbours
+  shape full+early rejected, real shape full+early accepted,
+  raised-half, below-nose, identity stitch/after-switch, fast pan,
+  holding-hand small swing, multi-person arm swing, env, defaults);
+  bent-elbow/real-geometry/latency synthetics updated to head-height
+  geometry + new defaults.
+- NOT yet verified live: needs publish -> new sha tag -> neighbours
+  pass + household wave retest.

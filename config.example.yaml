@@ -47,7 +47,13 @@ wave:
   shoulder_tolerance: 0.15 # ...and at most this below shoulder
   min_reversals: 2
   min_amplitude: 0.03
-  min_raised_fraction: 0.5
+  min_raised_fraction: 0.60        # segment burst must be mostly raised
+  early_min_raised_fraction: 0.65  # early exit stricter (false-positive guard)
+  nose_tolerance: 0.045            # wrist near nose = head height
+  min_head_fraction: 0.35
+  amplitude_shoulder_ratio: 0.30   # swing vs shoulder width
+  max_body_jump: 0.12              # pose identity switch splits segment
+  max_body_velocity: 0.35          # pan/passing traffic gate (frame/s)
   min_visibility: 0.5
   smoothing: 2
 
