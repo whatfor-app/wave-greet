@@ -21,6 +21,8 @@ class Sample:
     shoulder_y: float   # 0..1
     elbow_y: float | None = None  # same-side elbow, for bent-elbow waves
     shoulder_x: float | None = None  # same-side shoulder x: pan-cancel
+    hip_x: float | None = None    # same-side hip: tamper bend/linger cues
+    hip_y: float | None = None
     nose_y: float | None = None   # debug geometry only
     visibility: float = 1.0
 

@@ -54,6 +54,16 @@ class Config:
     show_cooldown_seconds: int = 300  # min gap between camera shows
     show_home_after_seconds: int = 15  # then send Echo home (0 = stay)
     show_home_command: str = "Go home"  # as you'd say it to Alexa
+    # Tamper guard: shoe-rack/dustbin interaction -> Telegram photo.
+    # Alert always; secret-handshake wave in same episode/+-3min exempts.
+    # No telegram token/chat_id = log-only would-alert (calibration week).
+    # Token/chat_id: CasaOS env ONLY, never chat/repo/logs.
+    tamper_enabled: bool = True
+    tamper_watch_seconds: float = 30.0  # extended episode watch cap
+    tamper_cooldown_seconds: float = 600.0
+    tamper_zones: str = ""  # JSON polygons; blank = defaults (MUST calibrate)
+    telegram_bot_token: str = ""   # WAVE_GREET_TELEGRAM_BOT_TOKEN, CasaOS only
+    telegram_chat_id: str = ""     # WAVE_GREET_TELEGRAM_CHAT_ID, CasaOS only
     health_port: int = 8765
     heartbeat_file: str = "/tmp/wave-greet-heartbeat"
     poll_interval_seconds: float = 2.0   # fallback if websocket unavailable
@@ -87,6 +97,27 @@ class Config:
                 out.append(f"{field_name} must be finite")
         if self.sample_fps <= 0 or self.watch_window_seconds <= 0:
             out.append("sample_fps and watch_window_seconds must be > 0")
+        if self.tamper_enabled:
+            if not math.isfinite(self.tamper_watch_seconds) \
+                    or self.tamper_watch_seconds <= 0:
+                out.append("tamper_watch_seconds must be finite and > 0")
+            if not math.isfinite(self.tamper_cooldown_seconds) \
+                    or self.tamper_cooldown_seconds < 0:
+                out.append("tamper_cooldown_seconds must be finite and >= 0")
+            # Zone JSON validated here so a typo fails --check-config,
+            # not silently at 2am. Import is local: tamper imports
+            # nothing from config, so no cycle either way.
+            from .tamper import parse_zones
+            try:
+                parse_zones(self.tamper_zones)
+            except ValueError as exc:
+                out.append(str(exc))
+            # Half-configured Telegram is a mistake worth surfacing;
+            # both blank is the deliberate log-only calibration mode.
+            if bool(self.telegram_bot_token.strip()) != \
+                    bool(self.telegram_chat_id.strip()):
+                out.append("set both telegram_bot_token and "
+                           "telegram_chat_id, or neither (log-only)")
         if self.show_camera_media_player:
             if self.show_camera_media_player in PLACEHOLDERS or \
                     self.show_camera_media_player.endswith(".CHANGE_ME"):

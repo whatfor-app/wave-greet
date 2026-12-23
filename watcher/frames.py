@@ -34,6 +34,7 @@ NOSE = 0
 LEFT_SHOULDER, RIGHT_SHOULDER = 11, 12
 LEFT_ELBOW, RIGHT_ELBOW = 13, 14
 LEFT_WRIST, RIGHT_WRIST = 15, 16
+LEFT_HIP, RIGHT_HIP = 23, 24
 
 _JPEG_SOI = b"\xff\xd8"
 _JPEG_EOI = b"\xff\xd9"
@@ -107,15 +108,16 @@ class PoseTracker:
             return None, None
         lm = result.pose_landmarks.landmark
 
-        def make(wrist: int, shoulder: int, elbow: int) -> Sample:
+        def make(wrist: int, shoulder: int, elbow: int, hip: int) -> Sample:
             return Sample(t=t, wrist_x=lm[wrist].x, wrist_y=lm[wrist].y,
                           shoulder_y=lm[shoulder].y, elbow_y=lm[elbow].y,
                           shoulder_x=lm[shoulder].x,
+                          hip_x=lm[hip].x, hip_y=lm[hip].y,
                           nose_y=lm[NOSE].y,
                           visibility=getattr(lm[wrist], "visibility", 1.0))
 
-        return (make(LEFT_WRIST, LEFT_SHOULDER, LEFT_ELBOW),
-                make(RIGHT_WRIST, RIGHT_SHOULDER, RIGHT_ELBOW))
+        return (make(LEFT_WRIST, LEFT_SHOULDER, LEFT_ELBOW, LEFT_HIP),
+                make(RIGHT_WRIST, RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HIP))
 
     def close(self):
         self._pose.close()
@@ -283,13 +285,21 @@ class _WatchStats:
 
 
 def collect_samples(cfg: Config, ha: HAClient, tracker,
-                    early_check=None, decode_jpeg=None, cv2_module=None):
+                    early_check=None, decode_jpeg=None, cv2_module=None,
+                    observer=None, watch_seconds=None, extend_check=None):
     """Watch for watch_window_seconds, sampling the latest frame at up
     to sample_fps. Returns (left, right, early_result).
 
     Source preference: RTSP > HA MJPEG stream > HA snapshots (fallback
     if the stream yields no frame quickly). Capture runs in a producer
-    thread; pose always works on the newest frame."""
+    thread; pose always works on the newest frame.
+
+    observer(frame, jpeg_or_none, left_sample, right_sample, t) is
+    called per sampled frame (tamper guard); its failures are isolated.
+    watch_seconds overrides the watch duration (tamper extended watch);
+    extend_check(elapsed) is consulted once past the normal wave
+    window — returning False ends the watch early (e.g. no person
+    present, so don't burn NAS CPU on a motion false positive)."""
     if cv2_module is None:
         import cv2 as cv2_module
     if decode_jpeg is None:
@@ -303,7 +313,8 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
     right: list[Sample] = []
     interval = 1.0 / cfg.sample_fps
     start_all = time.monotonic()
-    deadline = start_all + cfg.watch_window_seconds
+    duration = watch_seconds or cfg.watch_window_seconds
+    deadline = start_all + duration
     buf = LatestFrameBuffer()
     stop = threading.Event()
     resp = None
@@ -360,7 +371,7 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
                 start_producer(_stream_producer, resp, buf, stop)
                 # Give the stream a brief chance; snapshots are the
                 # slow-but-known fallback if it never delivers.
-                if not buf.wait_first(min(3.0, cfg.watch_window_seconds / 2)):
+                if not buf.wait_first(min(3.0, duration / 2)):
                     raise RuntimeError(buf.error or "no stream frame in time")
             except Exception as exc:
                 log.warning("HA camera stream unavailable (%s); "
@@ -423,7 +434,7 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
                 # Watch window counts from first frame, not stream setup.
                 first_frame = False
                 start_all = frame_ts
-                deadline = frame_ts + cfg.watch_window_seconds
+                deadline = frame_ts + duration
             # Pace to sample_fps: if frames arrive faster than pose
             # should run, wait — buffer keeps only the newest meanwhile.
             wait = next_sample_at - time.monotonic()
@@ -454,6 +465,12 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
                 left.append(l_sample)
             if r_sample:
                 right.append(r_sample)
+            if observer is not None:
+                try:
+                    observer(frame, None if source == "rtsp" else item,
+                             l_sample, r_sample, frame_ts)
+                except Exception as exc:  # observer never breaks watch
+                    log.error("frame observer failed: %s", exc)
             if early_check is not None:
                 early = early_check(left, right)
                 if early is not None:
@@ -463,6 +480,21 @@ def collect_samples(cfg: Config, ha: HAClient, tracker,
                     stats.log(buf, len(left), len(right),
                               time.monotonic() - start_all)
                     return left, right, early
+            if extend_check is not None:
+                elapsed = time.monotonic() - start_all
+                if elapsed >= cfg.watch_window_seconds:
+                    try:
+                        keep = extend_check(elapsed)
+                    except Exception as exc:
+                        log.error("extend_check failed: %s", exc)
+                        keep = False
+                    if not keep:
+                        log.info("watch ended at %.1fs (extend_check: "
+                                 "no person present)", elapsed)
+                        buf.received += prior_received
+                        buf.dropped += prior_dropped
+                        stats.log(buf, len(left), len(right), elapsed)
+                        return left, right, None
         buf.received += prior_received; buf.dropped += prior_dropped
         stats.log(buf, len(left), len(right), time.monotonic() - start_all)
         return left, right, None

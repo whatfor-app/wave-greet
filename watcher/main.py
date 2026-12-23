@@ -21,6 +21,7 @@ from .cooldown import Cooldown
 from .greeting import SmartGreeter, render_template, wave_alert_message
 from .ha_client import HAClient, HAError
 from .show_camera import CameraShow, start_show_camera_thread
+from .tamper import TamperGuard
 from .wave import detect_wave_early, detect_wave_either_hand
 
 log = logging.getLogger("wave-greet")
@@ -300,7 +301,8 @@ def run(cfg: Config) -> int:
              "last_wave": None, "last_greeting": None,
              "greeting_pending": False, "last_wave_alert": None,
              "last_wave_camera_show": None, "last_camera_home": None,
-             "last_camera_show": None}
+             "last_camera_show": None, "last_tamper_alert": None,
+             "last_tamper_would_alert": None}
     # One shared controller: wave shows immediately (family),
     # sustained-motion thread shows after 30s (strangers), same
     # go-home timer and shared cooldown (wave bypasses+refreshes).
@@ -309,6 +311,13 @@ def run(cfg: Config) -> int:
         cfg, ha, greeter, cooldown, state, camera_show=camera_show,
         legs_runner=lambda fn: threading.Thread(
             target=fn, daemon=True, name="wave-legs").start())
+    # Tamper guard: shoe-rack/dustbin interaction -> Telegram photo.
+    # Alert always, handshake exempts; no telegram env = log-only.
+    # Telegram send runs on a daemon thread, isolated from all legs.
+    tamper = TamperGuard(
+        cfg, state,
+        runner=lambda fn: threading.Thread(
+            target=fn, daemon=True, name="tamper-alert").start())
     start_health_server(cfg, state)
     # Independent thread: sustained-motion check must keep running while
     # the main loop blocks waiting/watching. No-op if not configured.
@@ -321,23 +330,40 @@ def run(cfg: Config) -> int:
              cfg.wave_alert_notify_entity or "disabled")
     log.info("wave camera show: %s",
              cfg.show_camera_media_player or "disabled")
+    log.info("tamper guard: %s zones=%s watch=%.0fs telegram=%s",
+             "enabled" if tamper.enabled else "disabled",
+             ",".join(z.name for z in tamper.zones) or "none",
+             cfg.tamper_watch_seconds,
+             "configured" if tamper.sender.configured
+             else "log-only (no env)")
     while True:
         heartbeat(cfg, state)
         state["status"] = "waiting_for_person"
         ha.wait_for_person(cfg.person_sensor_entity,
                            cfg.person_sensor_on_state,
                            cfg.poll_interval_seconds)
-        log.info("person detected; watching %.0fs for a wave",
-                 cfg.watch_window_seconds)
+        watch_seconds = max(cfg.watch_window_seconds,
+                            cfg.tamper_watch_seconds) \
+            if tamper.enabled else cfg.watch_window_seconds
+        log.info("person detected; watching %.0fs for a wave%s",
+                 cfg.watch_window_seconds,
+                 f" (tamper watch to {watch_seconds:.0f}s while "
+                 "person present)" if tamper.enabled else "")
         state["status"] = "watching"
         heartbeat(cfg, state)
+        tamper.begin_episode()
         try:
             from .frames import collect_samples
             left, right, early = collect_samples(
                 cfg, ha, tracker,
-                early_check=lambda l, r: detect_wave_early(l, r, cfg.wave))
+                early_check=lambda l, r: detect_wave_early(l, r, cfg.wave),
+                observer=tamper.observe if tamper.enabled else None,
+                watch_seconds=watch_seconds,
+                extend_check=tamper.should_extend_watch
+                if tamper.enabled else None)
         except Exception as exc:
             log.error("frame capture/tracking failed: %s", exc)
+            tamper.finish_episode(wave_detected=False)
             time.sleep(5)
             continue
 
@@ -345,8 +371,13 @@ def run(cfg: Config) -> int:
         log.info("wave check: is_wave=%s reversals=%d raised=%.2f reason=%s %s",
                  result.is_wave, result.reversals, result.raised_fraction,
                  result.reason, result.geometry)
+        # Tamper decision at episode end: a wave anywhere in the
+        # episode exempts (family), otherwise scored interaction
+        # alerts/logs. Isolated — never blocks greeting legs.
+        tamper.finish_episode(wave_detected=result.is_wave)
         if not result.is_wave:
             continue
+        tamper.note_handshake()
         state["last_wave"] = datetime.now().isoformat(timespec="seconds")
         if not presence_ok(cfg, ha):
             log.info("wave seen but presence condition not met; no greeting")
