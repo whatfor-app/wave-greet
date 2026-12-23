@@ -488,3 +488,57 @@
 - NOT verified live: real 60s linger alerting with photo, family
   arrival+shoes under 60s staying silent, neighbours pass, pose
   dropout/jump rates on real pan/night feed.
+
+## Crowd + photographing guards (built 2026-12-23, local, not published)
+- Crowd (watcher/crowd.py): Haar frontal+profile face counting
+  (cv2.data.haarcascades in opencv-contrib wheel, lazy import,
+  <=480px grey, ~2fps cap, minNeighbors=5, minSize~28px, IoU>0.3
+  merge). Boxes only, no identity. 3+ sustained >=10s, qualifying
+  fraction >=0.7, gaps <=2.5s -> Telegram annotated photo + bedroom
+  show (crowd_show_camera default true, bypass_cooldown=False,
+  go-home inside CameraShow) + optional Echo announce. Handshake
+  = guests (log/Echo note, no Telegram, no cooldown consumed).
+  Counter unavailable/None/raising -> never alerts. 34 tests
+  tests/test_crowd.py (2 silent, 9s silent, 10/11s alert, brief
+  disperses, flicker both ways, guest, cooldown, log-only/dry-run,
+  show off/failure, merge, annotate fallback, cadence).
+- Photographing (watcher/photographing.py): pose proxy both wrists
+  chest/face height close together, elbows bent, shoulder_width
+  >=0.08 facing, midpoint stillness range <=0.06, candidate
+  fraction >=65%, gap>1.5s/jump splits, sliding restart on range
+  exceed; one-hand centred variant stricter geometry same 5s.
+  Caption "possible photographing/filming", phone not visible.
+  42 tests tests/test_photographing.py (hold alerts, wave/call/
+  waist/brief/moving silent, handshake exempt, cooldown, log-only).
+- Integration: config fields + env WAVE_GREET_CROWD_* /
+  WAVE_GREET_PHOTOGRAPHING_* (zero new required), main fan-out all
+  four guards, watch cap max(linger 75, tamper 30, crowd+20,
+  photographing+20) extend while any guard/person present gone-8s,
+  handshake exempts all. Health stamps for both.
+- NOT verified live: Haar count quality on real Tapo frames (cv2
+  absent in build env; fake/missing-cascade paths only), crowd
+  facing away undercount, real phone-hold vs selfie/call shapes,
+  night IR both guards.
+
+## Tamper anchor-confidence fix (built 2026-12-23, local, not published)
+- Live bug 21:13 IST: dustbin/cabinet interaction score 5/4 (reach
+  1.1s x2, bend 5s, linger 9s, no handshake) downgraded WOULD-ALERT,
+  anchor confidence 0.00 < 0.60, shift (+0.16,-0.13) matched=2.
+  Plain white walls + hard pan starve ORB; inlier-fraction-only
+  confidence read 0 despite a shift estimate.
+- General method (not sample-tuned): ORB primary with confidence =
+  consensus fraction + absolute inlier count; phase correlation
+  (cv2.phaseCorrelate, Hann window, sqrt response) fallback when
+  ORB weak; agreement boosts; strong ORB skips phase (CPU cap).
+  Reference refresh on failure (visual-odometry style) with
+  confidence discount. ECC/optical-flow/CLAHE rejected with reasons
+  in tamper.py docstring. Strong score >=5 + person-adjacent
+  evidence alerts regardless anchor confidence (caption notes it);
+  bare 4 + low confidence stays log-only; 0.4s false shapes score 0.
+- Green dustbin + shoe cabinet + grey rack explicit regression
+  shapes per object; acceptance cabinet/dustbin rummage no wave =
+  Telegram, walk-past silent, wave exempt. Tests in
+  tests/test_tamper.py (see full-suite count in build report).
+- NOT verified live: phase-correlation confidence distribution on
+  real night/pan frames (cv2 absent in build env), next live test
+  is acceptance.

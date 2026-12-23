@@ -78,3 +78,21 @@ linger_enabled: true
 linger_seconds: 60
 linger_cooldown_seconds: 600
 # linger_alert_notify_entity: "notify.bedroom_echo_announce"
+
+# Crowd at gate (3+ faces counted sustained 10s -> Telegram photo +
+# bedroom camera show; handshake crowd = guests, no Telegram alarm).
+# Face counting only (Haar boxes), no recognition/identity. Turned
+# heads undercount. Zero new required env.
+crowd_enabled: true
+crowd_min_people: 3
+crowd_seconds: 10
+crowd_cooldown_seconds: 600
+crowd_show_camera: true
+# crowd_alert_notify_entity: "notify.bedroom_echo_announce"
+
+# Stranger photographing (sustained phone-hold pose >=5s, no handshake
+# -> Telegram "possible photographing/filming" photo; pose cannot see
+# the phone or tell selfie from house). Zero new required env.
+photographing_enabled: true
+photographing_seconds: 5
+photographing_cooldown_seconds: 600

@@ -287,14 +287,21 @@ low-reach >=2 s (2), or bend (2) + lingering stationary at the zone
 (retuned after live false alerts 2026-12-23: 0.4 s reach-in x2 with
 zones drawn on empty floor and the person far away). Wrist-in-zone
 with the body far from the zone never scores. The camera pans to
-keep the person centred, so zones are anchored by background feature
-shift (ORB, ~2 fps); frames that can't be anchored never score
-reach-in, pose-relative signals from them are capped below the alert
-threshold, and a Telegram alert additionally needs an evidence frame
-showing the person adjacent to the zone with anchor confidence
->=60% — otherwise the episode downgrades to a log-only would-alert
-with the reason logged. Caption includes score breakdown and anchor
-confidence. Pause alerts any time with
+keep the person centred, so zones are anchored by background-shift
+estimation (~2 fps): ORB feature matching when the scene has texture,
+phase correlation (global Fourier, no keypoints) as fallback for
+plain walls / night IR that starve ORB; agreement between the two
+boosts confidence. Frames that can't be anchored never score
+reach-in and pose-relative signals from them are capped below the
+alert threshold. A Telegram alert needs an evidence frame with the
+person adjacent to the zone; anchor confidence then decides by
+strength — a bare-threshold score (4) needs >=60% confidence or it
+is a log-only would-alert, but a strong score (>=5, multiple
+sustained signals combined) alerts even at 0% anchor confidence,
+with the caption saying so (live 2026-12-23: score 5/4 cabinet
+interaction was vetoed by 0% confidence on plain walls; brief-entry
+false shapes score 0 and can never reach a strong score). Caption
+includes score breakdown and anchor confidence. Pause alerts any time with
 `WAVE_GREET_TAMPER_ENABLED=false` in CasaOS env (or remove both
 Telegram env vars to return to log-only calibration).
 
@@ -381,6 +388,53 @@ the timer follows whichever body pose tracks. Alert lands at episode
 end (person gone 8 s, or the 75 s watch cap) so a wave later in the
 visit still exempts; someone still standing there at the cap alerts
 then. It says "unknown person", never who they are.
+
+## Crowd at gate (Telegram + bedroom camera)
+
+**3+ people** at the gate sustained **10 s+** -> Telegram photo
+(count annotated) plus bedroom Echo camera show (go-home after
+15 s, same show path as wave/motion). A crowd with a secret
+handshake = guests: log / optional Echo "Guests at the gate" note,
+no Telegram alarm. Brief family group passing, 2 people, and
+flickery counts stay silent (qualifying fraction >= 70% of the
+segment). 10-minute cooldown. Zero new required env; no Telegram
+env = log-only `crowd WOULD-ALERT ...` (camera show still runs).
+
+Counting method, honestly: pose is single-person, so faces are
+counted with OpenCV Haar cascades bundled in the image (~2 fps,
+480px grey, frontal+profile merged). Counting boxes only — no
+recognition, no identity. Limits: backs of heads, turned faces and
+high-angle tops of heads undercount, so a crowd facing away may
+stay silent; posters/photos could false-count (the sustained rule
+mitigates); far faces under ~28px are ignored.
+
+Tuning: `WAVE_GREET_CROWD_MIN_PEOPLE` (3), `WAVE_GREET_CROWD_SECONDS`
+(10), `WAVE_GREET_CROWD_COOLDOWN_SECONDS` (600),
+`WAVE_GREET_CROWD_SHOW_CAMERA=false` disables the show,
+`WAVE_GREET_CROWD_ALERT_NOTIFY_ENTITY` optional Echo announce/guest
+note (blank default), `WAVE_GREET_CROWD_ENABLED=false` pauses.
+Health: `last_crowd_alert` / `last_crowd_would_alert`.
+
+## Stranger photographing (Telegram)
+
+A sustained **phone-hold pose 5 s+** with no handshake -> Telegram
+photo captioned "possible photographing/filming". Pose proxy: both
+wrists up at chest/face height close together (or one wrist centred
+in front of torso), elbows bent, facing camera, hands still
+(midpoint range <= 0.06). Wave oscillation, phone call (wrist at
+ear), waist-level phone check, brief holds and moving/panning
+holds stay silent. Handshake exempts. 10-minute cooldown. Zero new
+required env; no Telegram env = log-only would-alert.
+
+Honest limits: the pose model cannot see a phone, cannot tell
+filming the house from a selfie/video call/reading, and does not
+know direction — the photo is the evidence, the caption only claims
+"possible". Side-on, far, overhead or moving holds are missed by
+design. Tuning: `WAVE_GREET_PHOTOGRAPHING_SECONDS` (5),
+`WAVE_GREET_PHOTOGRAPHING_COOLDOWN_SECONDS` (600),
+`WAVE_GREET_PHOTOGRAPHING_ENABLED=false` pauses. Health:
+`last_photographing_alert` / `last_photographing_would_alert`.
+Below-threshold episodes log best candidate duration for calibration.
 
 ## Future gestures (not in v1)
 Thumbs-up = lights/music scene, palm-out = do-not-disturb, pinch =
