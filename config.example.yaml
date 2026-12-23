@@ -65,4 +65,8 @@ wave:
 tamper_enabled: true
 tamper_watch_seconds: 30      # extended episode watch cap
 tamper_cooldown_seconds: 600
-# tamper_zones: '[{"name":"shoe_rack","polygon":[[0.02,0.45],[0.38,0.45],[0.38,0.95],[0.02,0.95]]},{"name":"dustbin","polygon":[[0.62,0.55],[0.86,0.55],[0.86,0.95],[0.62,0.95]]}]'  # MUST calibrate from park snapshot; blank = these defaults
+# Pause alerts: WAVE_GREET_TAMPER_ENABLED=false (CasaOS env), or
+# remove both telegram env vars for log-only. Scoring: alert at 4;
+# sustained reach >=2s body-adjacent, or reach>=0.8s+bend>=2s, or
+# bend+linger>=8s; brief entries never alert.
+# tamper_zones: '[{"name":"shoe_rack","polygon":[[0.01,0.62],[0.30,0.62],[0.30,0.98],[0.01,0.98]]},{"name":"dustbin","polygon":[[0.30,0.70],[0.42,0.70],[0.42,0.98],[0.30,0.98]]}]'  # MUST calibrate from park snapshot; blank = these defaults

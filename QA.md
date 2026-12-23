@@ -421,3 +421,38 @@
   geometry + new defaults.
 - NOT yet verified live: needs publish -> new sha tag -> neighbours
   pass + household wave retest.
+
+## Tamper false-alert fix (live 2026-12-23 15:52 / 18:16 IST)
+- Live: Telegram shoe_rack alert (bend/low-reach 1.6s, reach-in x2
+  totalling 0.4s) and dustbin alert (reach-in x2, 0.4s). Photos
+  showed red zones on empty floor/wall, actual rack bottom-left,
+  green dustbin centre-left bottom, person far from drawn zone.
+  Handshake itself works well (user). Root causes: entries alone
+  awarded full reach points; reach did not require body adjacency;
+  default zones huge/right-of-centre; best frame had no
+  person-near-zone requirement; anchor confidence not gated/logged.
+- Fix: threshold 3 -> 4. Brief entries award nothing. Sustained
+  reach >=2s body-adjacent = 4 (alerts alone); partial reach
+  >=0.8s = 2, bend >=2.0s (was 1.5) = 2, linger >=8s = 2, so
+  reach+bend or bend+linger alerts; 0.4s x2 + 1.6s bend scores 0.
+  Reach only accrues with body centre adjacent to shifted zone and
+  proven anchor (matched ORB update, confidence >=0.45); wrist-in-
+  zone/body-far tracked as rejected_reach in logs. PanAnchor now
+  reports confidence (inlier fraction) + matched_updates, reference
+  frame confidence 0, step cap 0.18, accumulated shift caps.
+- Evidence gate: Telegram alert needs best frame for that zone with
+  person adjacent + anchor confidence >=0.60, else downgrade to
+  log-only would-alert with reason. Caption: score x/4, breakdown,
+  anchor confidence + shift. Below-threshold logs include reach/
+  entries/bend/linger/rejected_reach/anchor shift+confidence.
+- Default zones recalibrated tight/bottom-left from alert photos:
+  shoe_rack x0.01-0.30 y0.62-0.98, dustbin x0.30-0.42 y0.70-0.98.
+  Env WAVE_GREET_TAMPER_ZONES still overrides; park-snapshot
+  calibration still required. Pause: WAVE_GREET_TAMPER_ENABLED=false
+  (or remove both Telegram env vars for log-only).
+- Tests: tamper suite 43 (8 new/changed: two brief entries, both
+  live false shapes, person-far rejected reach, sustained reach,
+  partial+bend, low-confidence downgrade, no-evidence downgrade,
+  default-zone geometry). NOT verified live yet: real no-wave rack
+  rummage alerting, neighbours/family pass staying silent, ORB
+  confidence distribution on real pan/night.

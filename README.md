@@ -280,12 +280,23 @@ what happened, pose can't tell taking a shoe from placing one.
 
 How it scores an episode (watch extends to 30 s while a person is
 present; motion with nobody there ends at the normal 8 s window):
-wrist reach-in to a zone (3 pts), bend/low-reach at the zone (2),
-lingering stationary at the zone 8 s+ (2); alert at 3. Walking past
-the racks scores nothing. The camera pans to keep the person centred,
-so zones are anchored by background feature shift (ORB, ~2 fps);
-frames that can't be anchored never score reach-in, and pose-relative
-signals from them are capped below the alert threshold.
+alert at 4 points — sustained wrist reach-in >=2 s with the body
+adjacent to the zone (4), or partial reach >=0.8 s (2) + bend/
+low-reach >=2 s (2), or bend (2) + lingering stationary at the zone
+8 s+ (2). Brief wrist entries award nothing and never alert alone
+(retuned after live false alerts 2026-12-23: 0.4 s reach-in x2 with
+zones drawn on empty floor and the person far away). Wrist-in-zone
+with the body far from the zone never scores. The camera pans to
+keep the person centred, so zones are anchored by background feature
+shift (ORB, ~2 fps); frames that can't be anchored never score
+reach-in, pose-relative signals from them are capped below the alert
+threshold, and a Telegram alert additionally needs an evidence frame
+showing the person adjacent to the zone with anchor confidence
+>=60% — otherwise the episode downgrades to a log-only would-alert
+with the reason logged. Caption includes score breakdown and anchor
+confidence. Pause alerts any time with
+`WAVE_GREET_TAMPER_ENABLED=false` in CasaOS env (or remove both
+Telegram env vars to return to log-only calibration).
 
 **Safe default: log-only.** With no Telegram env set, the guard logs
 `tamper WOULD-ALERT ...` and sends nothing — run it that way for a
@@ -304,19 +315,27 @@ also logs only. `WAVE_GREET_TAMPER_ENABLED=false` turns it off.
 
 ### Calibration (required before going live)
 
-Default zones are a rough guess from the corridor layout (racks along
-the wall, dustbin near the door) and **must** be calibrated:
+Default zones were recalibrated 2026-12-23 from alert photos (shoe
+rack bottom-left, small dustbin centre-left at the bottom, beside
+it) and are deliberately tight — the earlier huge defaults covered
+empty floor/wall. They still **must** be calibrated to your park
+framing:
 
-1. Let the camera settle at its park/home framing, corridor empty.
-   Take a snapshot (Tapo app or HA camera entity).
+1. Let the camera settle at its park/home framing, corridor empty
+   (nobody triggering pan/track). Take a snapshot (Tapo app or HA
+   camera entity). This exact framing is what the polygons mean.
 2. Note each zone's corners as fractions of width/height (0..1,
-   origin top-left): e.g. rack from x 0.02-0.38, y 0.45-0.95.
+   origin top-left), tight around the object, not the floor in
+   front of it: e.g. rack x 0.01-0.30, y 0.62-0.98; dustbin
+   x 0.30-0.42, y 0.70-0.98.
 3. Set `WAVE_GREET_TAMPER_ZONES` in CasaOS env to JSON, e.g.
-   `[{"name":"shoe_rack","polygon":[[0.02,0.45],[0.38,0.45],[0.38,0.95],[0.02,0.95]]},{"name":"dustbin","polygon":[[0.62,0.55],[0.86,0.55],[0.86,0.95],[0.62,0.95]]}]`
+   `[{"name":"shoe_rack","polygon":[[0.01,0.62],[0.30,0.62],[0.30,0.98],[0.01,0.98]]},{"name":"dustbin","polygon":[[0.30,0.70],[0.42,0.70],[0.42,0.98],[0.30,0.98]]}]`
 4. Walk-test in log-only mode: family arrive+wave+shoes (exempt log),
-   no-wave rummage at rack (would-alert), delivery walk-past
-   (nothing). Tune polygons until logs match reality, then add the
-   Telegram env.
+   no-wave rummage at rack for a few seconds (would-alert with
+   person-adjacent evidence frame), delivery walk-past and brief
+   shoe touch (nothing / below-threshold log). Check
+   `anchor_confidence` and `rejected_reach` in the logs. Tune
+   polygons until logs match reality, then add the Telegram env.
 
 Honest limits: zones are anchored relative to the episode's first
 frame, so if the camera starts an episode already panned away from
