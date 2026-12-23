@@ -31,17 +31,21 @@ class TestBentElbow(unittest.TestCase):
         # wrist_y=0.35 > shoulder_y=0.30, elbow down at 0.52, nose 0.25.
         # Old gate: raised=0.00, rejected despite reversals.
         r = detect_wave(traj(wave_xs(), wrist_y=0.35, shoulder_y=0.30,
-                             elbow_y=0.52, nose_y=0.25))
+                             elbow_y=0.52, nose_y=0.31))
         self.assertTrue(r.is_wave, r.reason)
         self.assertGreaterEqual(r.reversals, 2)
         self.assertIn("min_wrist_y=0.35", r.geometry)
         self.assertIn("elbow_y=0.52", r.geometry)
-        self.assertIn("nose_y=0.25", r.geometry)
+        self.assertIn("nose_y=0.31", r.geometry)
 
-    def test_chest_height_forearm_wave_detected(self):
+    def test_chest_height_forearm_wave_rejected(self):
+        # 2026-12-23 false positive: forearm/chest-height oscillation
+        # (holding a child's hand, arm swing) is NOT the handshake.
+        # Wrist must reach head height (nose gate).
         r = detect_wave(traj(wave_xs(), wrist_y=0.50, shoulder_y=0.45,
                              elbow_y=0.62, nose_y=0.32))
-        self.assertTrue(r.is_wave, r.reason)
+        self.assertFalse(r.is_wave)
+        self.assertIn("nose gate", r.reason)
 
     def test_walking_swing_wrist_below_elbow_rejected(self):
         # Arm hanging/swinging: wrist below elbow, big oscillation.
@@ -58,7 +62,7 @@ class TestBentElbow(unittest.TestCase):
 
     def test_bent_elbow_static_rejected(self):
         r = detect_wave(traj([0.6] * 36, wrist_y=0.35, shoulder_y=0.30,
-                             elbow_y=0.52, nose_y=0.25))
+                             elbow_y=0.52, nose_y=0.31))
         self.assertFalse(r.is_wave)
         self.assertEqual(r.reversals, 0)
 
@@ -71,7 +75,7 @@ class TestBentElbow(unittest.TestCase):
         left = traj([0.35] * 36, wrist_y=0.68, shoulder_y=0.45,
                     elbow_y=0.56, nose_y=0.32)
         right = traj(wave_xs(), wrist_y=0.35, shoulder_y=0.30,
-                     elbow_y=0.52, nose_y=0.25)
+                     elbow_y=0.52, nose_y=0.31)
         r = detect_wave_either_hand(left, right)
         self.assertTrue(r.is_wave, r.reason)
         self.assertIn("Lgeom[", r.geometry)

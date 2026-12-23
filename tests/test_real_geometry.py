@@ -43,10 +43,10 @@ class TestRealGeometry(unittest.TestCase):
     def test_bent_elbow_wrist_below_shoulder_line_high_angle(self):
         # High camera: shoulder_y above wrist_y in image despite hand
         # at head height; bent-elbow path must pass.
-        r = detect_wave(burst(0, wrist_y=0.42, shoulder_y=0.36,
-                              elbow_y=0.58, nose_y=0.32))
+        r = detect_wave(burst(0, wrist_y=0.38, shoulder_y=0.34,
+                              elbow_y=0.56, nose_y=0.335))
         self.assertTrue(r.is_wave, r.reason)
-        self.assertGreaterEqual(r.raised_fraction, 0.5)
+        self.assertGreaterEqual(r.raised_fraction, 0.6)
 
     def test_pan_tracking_drift_relative_to_shoulder(self):
         # Camera pans to track him: every landmark drifts +0.18 in x

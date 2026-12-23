@@ -96,7 +96,8 @@ class TestWaveLatency(unittest.TestCase):
     def test_defaults_are_the_loosened_ones(self):
         cfg = WaveConfig()
         self.assertEqual(cfg.raised_margin, 0.02)
-        self.assertEqual(cfg.min_raised_fraction, 0.5)
+        self.assertEqual(cfg.min_raised_fraction, 0.6)
+        self.assertEqual(cfg.early_min_raised_fraction, 0.65)
         self.assertEqual(cfg.min_amplitude, 0.03)
         self.assertEqual(cfg.min_reversals, 2)
 
