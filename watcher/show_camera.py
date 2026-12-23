@@ -161,7 +161,13 @@ class CameraShow:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.cfg.show_camera_media_player)
+        return bool(self.cfg.show_camera_media_player
+                    or self.cfg.show_camera_routine_button)
+
+    @property
+    def target(self) -> str:
+        return (self.cfg.show_camera_media_player
+                or self.cfg.show_camera_routine_button)
 
     def _stamp(self, key):
         if self.state is not None:
@@ -177,22 +183,24 @@ class CameraShow:
             log.info("stale go-home skipped (newer show since)")
             return
         if self.cfg.dry_run:
-            log.info("DRY-RUN would send Echo home: play_media %s %r",
-                     self.cfg.show_camera_media_player,
-                     self.cfg.show_home_command)
+            log.info("DRY-RUN would send Echo home: %s %r",
+                     self.target, self.cfg.show_home_command)
             self._stamp("last_camera_home")
             return
-        self.ha.echo_custom_command(self.cfg.show_camera_media_player,
-                                    self.cfg.show_home_command)
-        log.info("Echo sent home: %s %r", self.cfg.show_camera_media_player,
-                 self.cfg.show_home_command)
+        route = self.ha.echo_custom_command(
+            self.cfg.show_camera_media_player,
+            self.cfg.show_home_command,
+            routine_button=self.cfg.show_home_routine_button,
+            device_id=self.cfg.show_camera_device_id)
+        log.info("Echo sent home via %s: %s %r", route or "unknown",
+                 self.target, self.cfg.show_home_command)
         self._stamp("last_camera_home")
 
     def show_now(self, reason: str = "motion",
                  bypass_cooldown: bool = False) -> bool:
         if not self.enabled:
-            log.info("camera show (%s) skipped: "
-                     "WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER not set", reason)
+            log.info("camera show (%s) skipped: no media player / "
+                     "routine button configured", reason)
             return False
         # Serialized: concurrent wave+motion shows cannot complete
         # out of order and schedule go-home backwards.
@@ -209,15 +217,18 @@ class CameraShow:
             shown = False
             try:
                 if self.cfg.dry_run:
-                    log.info("DRY-RUN would show camera (%s): play_media %s %r",
-                             reason, self.cfg.show_camera_media_player,
+                    log.info("DRY-RUN would show camera (%s): %s %r",
+                             reason, self.target,
                              self.cfg.show_camera_command)
                     shown = True
                 else:
-                    self.ha.show_camera(self.cfg.show_camera_media_player,
-                                        self.cfg.show_camera_command)
-                    log.info("camera show sent (%s) to %s: %r", reason,
-                             self.cfg.show_camera_media_player,
+                    route = self.ha.show_camera(
+                        self.cfg.show_camera_media_player,
+                        self.cfg.show_camera_command,
+                        routine_button=self.cfg.show_camera_routine_button,
+                        device_id=self.cfg.show_camera_device_id)
+                    log.info("camera show sent (%s) via %s to %s: %r",
+                             reason, route or "unknown", self.target,
                              self.cfg.show_camera_command)
                     shown = True
             except Exception as exc:  # isolated: never blocks other legs
@@ -253,9 +264,10 @@ def start_show_camera_thread(cfg, ha, state: dict | None = None,
     Never raises into the watcher: HA errors are logged and polling
     continues.
     """
-    if not cfg.show_camera_media_player:
+    if not (cfg.show_camera_media_player
+            or cfg.show_camera_routine_button):
         log.info("sustained-motion camera show disabled "
-                 "(WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER not set)")
+                 "(no media player / routine button configured)")
         return None
 
     tracker = SustainedMotion(cfg.show_after_seconds,
@@ -269,7 +281,9 @@ def start_show_camera_thread(cfg, ha, state: dict | None = None,
         log.info("sustained-motion camera show armed: sensor=%s "
                  "after=%.0fs -> %s %r cooldown=%.0fs home_after=%.0fs",
                  cfg.person_sensor_entity, cfg.show_after_seconds,
-                 cfg.show_camera_media_player, cfg.show_camera_command,
+                 cfg.show_camera_media_player
+                 or cfg.show_camera_routine_button,
+                 cfg.show_camera_command,
                  cfg.show_cooldown_seconds, cfg.show_home_after_seconds)
         while not stop.is_set():
             try:
@@ -282,7 +296,8 @@ def start_show_camera_thread(cfg, ha, state: dict | None = None,
             if tracker.observe(sensor_state, now):
                 log.info("motion sustained %.0fs; showing camera on %s",
                          tracker.on_duration(now),
-                         cfg.show_camera_media_player)
+                         cfg.show_camera_media_player
+                         or cfg.show_camera_routine_button)
                 # Shared cooldown: a recent wave show already put the
                 # camera up for this arrival — don't re-show. If
                 # blocked/failed, defer the tracker so a lingering

@@ -237,20 +237,36 @@ class GreetingAnnouncer:
         except Exception as exc:  # CameraShow already isolates; belt+braces
             log.error("wave camera show failed: %s", exc)
 
+    def _greeting_targets(self) -> list[str]:
+        """Main Echo only by default. Opt-in
+        WAVE_GREET_GREETING_ON_ALERT_ENTITY=true also speaks on
+        the alert (bedroom) Echo."""
+        targets = [self.cfg.alexa_notify_entity]
+        alert = getattr(self.cfg, "wave_alert_notify_entity", "") or ""
+        if (alert and alert not in targets
+                and getattr(self.cfg, "greeting_on_alert_entity", False)):
+            targets.append(alert)
+        return [t for t in targets if t]
+
     def _speak(self) -> None:
         try:
             message = self.greeter.greet()
-            if self.cfg.dry_run:
-                log.info("DRY-RUN would speak via %s: %r",
-                         self.cfg.alexa_notify_entity, message)
-            else:
-                self.ha.speak(self.cfg.alexa_notify_entity, message)
-                log.info("spoke via %s: %r",
-                         self.cfg.alexa_notify_entity, message)
-            self.state["last_greeting"] = datetime.now().isoformat(
-                timespec="seconds")
-        except HAError as exc:
-            log.error("Alexa speak failed: %s", exc)
+            spoken = False
+            for entity in self._greeting_targets():
+                try:
+                    if self.cfg.dry_run:
+                        log.info("DRY-RUN would speak via %s: %r",
+                                 entity, message)
+                    else:
+                        self.ha.speak(entity, message)
+                        log.info("spoke via %s: %r", entity, message)
+                    spoken = True
+                except Exception as exc:  # isolate: other Echo still tries
+                    log.error("Alexa speak failed via %s: %s",
+                              entity, exc)
+            if spoken:
+                self.state["last_greeting"] = datetime.now().isoformat(
+                    timespec="seconds")
         except Exception as exc:  # timer thread must never die silently
             log.error("greeting failed: %s", exc)
         finally:
@@ -329,7 +345,8 @@ def run(cfg: Config) -> int:
              cfg.greeting_delay_seconds,
              cfg.wave_alert_notify_entity or "disabled")
     log.info("wave camera show: %s",
-             cfg.show_camera_media_player or "disabled")
+             cfg.show_camera_media_player
+             or cfg.show_camera_routine_button or "disabled")
     log.info("tamper guard: %s zones=%s watch=%.0fs telegram=%s",
              "enabled" if tamper.enabled else "disabled",
              ",".join(z.name for z in tamper.zones) or "none",

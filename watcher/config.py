@@ -24,6 +24,10 @@ class Config:
     # accepted wave ("Secret handshake at the gate — one of us is
     # home!") while main greeting stays delayed. Blank = disabled.
     wave_alert_notify_entity: str = ""   # e.g. notify.bedroom_echo_announce
+    # Delayed greeting also on the alert (bedroom) Echo. Opt-in:
+    # default main Echo only; tune greeting_delay_seconds instead
+    # if timing is the issue (live 2026-12-23).
+    greeting_on_alert_entity: bool = False
     presence_entity: str = ""            # optional, e.g. person.you
     presence_required_state: str = "home"
     # Camera frames: exactly one of rtsp_url / use_ha_camera_proxy
@@ -54,6 +58,13 @@ class Config:
     show_cooldown_seconds: int = 300  # min gap between camera shows
     show_home_after_seconds: int = 15  # then send Echo home (0 = stay)
     show_home_command: str = "Go home"  # as you'd say it to Alexa
+    # Echo command routes: official Alexa Devices uses
+    # alexa_devices.send_text_command (device_id auto-resolved from
+    # the media_player entity); Alexa Media Player uses play_media
+    # custom. Optional overrides if auto-resolution is blocked:
+    show_camera_routine_button: str = ""  # button.* Alexa routine (show)
+    show_home_routine_button: str = ""    # button.* Alexa routine (home)
+    show_camera_device_id: str = ""       # HA device_id override
     # Tamper guard: shoe-rack/dustbin interaction -> Telegram photo.
     # Alert always; secret-handshake wave in same episode/+-3min exempts.
     # No telegram token/chat_id = log-only would-alert (calibration week).
@@ -118,24 +129,41 @@ class Config:
                     bool(self.telegram_chat_id.strip()):
                 out.append("set both telegram_bot_token and "
                            "telegram_chat_id, or neither (log-only)")
-        if self.show_camera_media_player:
-            if self.show_camera_media_player in PLACEHOLDERS or \
-                    self.show_camera_media_player.endswith(".CHANGE_ME"):
-                out.append("show_camera_media_player is a placeholder")
-            elif not self.show_camera_media_player.startswith("media_player."):
-                out.append("show_camera_media_player must be a "
-                           "media_player.* entity")
+        show_enabled = bool(self.show_camera_media_player
+                            or self.show_camera_routine_button)
+        if show_enabled:
+            if self.show_camera_media_player:
+                if self.show_camera_media_player in PLACEHOLDERS or \
+                        self.show_camera_media_player.endswith(".CHANGE_ME"):
+                    out.append("show_camera_media_player is a placeholder")
+                elif not self.show_camera_media_player.startswith(
+                        "media_player."):
+                    out.append("show_camera_media_player must be a "
+                               "media_player.* entity")
+            for field_name in ("show_camera_routine_button",
+                               "show_home_routine_button"):
+                value = getattr(self, field_name)
+                if value and not value.startswith("button."):
+                    out.append(f"{field_name} must be a button.* entity")
+            if self.show_camera_device_id in PLACEHOLDERS - {""}:
+                out.append("show_camera_device_id is a placeholder")
             if self.show_after_seconds <= 0:
                 out.append("show_after_seconds must be > 0")
             if self.show_cooldown_seconds < 0:
                 out.append("show_cooldown_seconds must be >= 0")
-            if not self.show_camera_command.strip():
+            if (self.show_camera_media_player
+                    and not self.show_camera_command.strip()):
                 out.append("show_camera_command must not be empty")
             if self.show_home_after_seconds < 0:
                 out.append("show_home_after_seconds must be >= 0")
-            if (self.show_home_after_seconds > 0
-                    and not self.show_home_command.strip()):
-                out.append("show_home_command must not be empty")
+            if self.show_home_after_seconds > 0:
+                if not (self.show_camera_media_player
+                        or self.show_home_routine_button):
+                    out.append("go-home needs show_camera_media_player "
+                               "or show_home_routine_button")
+                if (self.show_camera_media_player
+                        and not self.show_home_command.strip()):
+                    out.append("show_home_command must not be empty")
         return out
 
 

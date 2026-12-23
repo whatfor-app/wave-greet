@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -22,6 +23,8 @@ class HAClient:
         self.base = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self._device_id_cache: dict[str, str] = {}
+        self._echo_route_cache: dict[tuple[str, str], str] = {}
 
     def _request(self, method: str, path: str, payload: dict | None = None,
                  timeout: float | None = None):
@@ -101,21 +104,112 @@ class HAClient:
                 log.warning("notify.%s failed (%s); trying fallback", svc, exc)
         raise HAError("all notify attempts failed: " + " | ".join(errors))
 
-    def echo_custom_command(self, media_player_entity: str,
-                            command: str) -> None:
-        """Send Alexa a custom command (as if spoken) via
-        media_player.play_media, e.g. "Show front door" or "Go home".
-        There is no direct "display this camera entity" service; the
-        custom command is the documented workaround, and the camera
-        must already be known to Alexa under that name."""
-        self.call_service("media_player", "play_media", {
-            "entity_id": media_player_entity,
-            "media_content_id": command,
-            "media_content_type": "custom",
-        })
+    def render_template(self, template: str) -> str:
+        """POST /api/template (admin token) -> plain-text result."""
+        req = urllib.request.Request(
+            self.base + "/api/template", method="POST",
+            data=json.dumps({"template": template}).encode(),
+            headers={"Authorization": f"Bearer {self.token}",
+                     "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.read().decode("utf-8", "replace").strip()
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", "replace").strip()
+            except Exception:
+                detail = ""
+            if self.token:
+                detail = detail.replace(self.token, "<redacted>")
+            raise HAError(f"POST /api/template failed: HTTP {exc.code} "
+                          f"{exc.reason}: {detail[:300]}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise HAError(f"POST /api/template failed: {exc}") from exc
 
-    def show_camera(self, media_player_entity: str, command: str) -> None:
-        self.echo_custom_command(media_player_entity, command)
+    def device_id_for_entity(self, entity_id: str) -> str:
+        """HA device-registry id for an entity, via template render.
+
+        alexa_devices.send_text_command targets a device_id, not an
+        entity_id, and REST has no device-registry endpoint; the
+        documented template function device_id() is the bridge.
+        Cached: registry ids are stable for a device's lifetime."""
+        if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id or ""):
+            raise HAError(f"cannot resolve device_id for {entity_id!r}")
+        cached = self._device_id_cache.get(entity_id)
+        if cached:
+            return cached
+        result = self.render_template(
+            "{{ device_id('%s') or '' }}" % entity_id)
+        if not result or result == "None":
+            raise HAError(f"no HA device_id for {entity_id} "
+                          "(entity not attached to a device?)")
+        self._device_id_cache[entity_id] = result
+        return result
+
+    def echo_custom_command(self, media_player_entity: str,
+                            command: str, routine_button: str = "",
+                            device_id: str = "") -> str:
+        """Send Alexa a command as if spoken, e.g. "Show front door".
+
+        Fallback chain (live failure 2026-12-23: play_media
+        media_content_type=custom is an Alexa Media Player (HACS)
+        feature; the official Alexa Devices integration treats
+        "custom" as a music provider and returns HTTP 500):
+          1. routine button (button.*) if configured — explicit
+             user setup, Alexa Devices exposes routines as buttons;
+          2. alexa_devices.send_text_command — official integration,
+             text command as if spoken, targets device_id;
+          3. media_player.play_media custom — Alexa Media Player.
+        Returns the route that worked; the winning route is cached
+        per target so later calls don't re-probe failing routes.
+        The camera must already be known to Alexa under that name
+        ("Alexa, show front door" works by voice)."""
+        attempts = []
+        if routine_button:
+            attempts.append(("routine-button", lambda: self.call_service(
+                "button", "press", {"entity_id": routine_button})))
+        if media_player_entity:
+            def _text_command():
+                did = device_id or self.device_id_for_entity(
+                    media_player_entity)
+                self.call_service("alexa_devices", "send_text_command", {
+                    "device_id": did, "text_command": command})
+            attempts.append(("alexa-devices-text-command", _text_command))
+            attempts.append(("alexa-media-player-custom", lambda:
+                             self.call_service("media_player", "play_media", {
+                                 "entity_id": media_player_entity,
+                                 "media_content_id": command,
+                                 "media_content_type": "custom"})))
+        if not attempts:
+            raise HAError("no Echo command route configured "
+                          "(media player / routine button both blank)")
+        key = (media_player_entity, routine_button)
+        preferred = self._echo_route_cache.get(key)
+        if preferred:
+            attempts.sort(key=lambda a: a[0] != preferred)
+        errors = []
+        for route, attempt in attempts:
+            try:
+                attempt()
+                self._echo_route_cache[key] = route
+                if errors:
+                    log.info("Echo command %r succeeded via %s "
+                             "(after %d failed route(s))",
+                             command, route, len(errors))
+                return route
+            except Exception as exc:
+                errors.append(f"{route}: {exc}")
+                log.warning("Echo command %r via %s failed (%s); "
+                            "trying fallback", command, route, exc)
+        raise HAError("all Echo command routes failed: "
+                      + " | ".join(errors))
+
+    def show_camera(self, media_player_entity: str, command: str,
+                    routine_button: str = "",
+                    device_id: str = "") -> str:
+        return self.echo_custom_command(
+            media_player_entity, command,
+            routine_button=routine_button, device_id=device_id)
 
     def camera_snapshot(self, camera_entity: str) -> bytes:
         req = urllib.request.Request(
