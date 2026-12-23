@@ -240,3 +240,86 @@
   On the pre-fix image there is NO env workaround; needs this build.
 - Tests: 9 new in tests/test_bent_elbow.py; full suite 92/92.
 - NOT yet verified live; geometry log will confirm camera geometry.
+
+## Bedroom wave alert + nameless household greeting
+- Live ask 2026-12-23 (final design after corrections): bedroom
+  Echo = IMMEDIATE alert on accepted wave; main Echo = delayed
+  (25s) greeting as before. The wave is the secret handshake —
+  only household knows it, waver is family, but no hardcoded name
+  (anyone in the household may wave).
+- watcher/greeting.py WAVE_ALERT_VARIANTS: "Secret handshake at
+  the gate — one of us is home!" / "The wave! One of ours is at
+  the gate." / family variants, rotating, no name, no "someone".
+  Main greeting variants gained secret-handshake / one-of-us
+  flavour, warm household tone.
+- watcher/config.py wave_alert_notify_entity (env
+  WAVE_GREET_WAVE_ALERT_NOTIFY_ENTITY, blank = disabled, must be
+  notify.*); greeting_name default now "" (was "friend") —
+  render_template drops {name} cleanly when blank, so default
+  greeting is nameless in every band; env name still honoured as
+  user's choice. No hardcoded personal name anywhere (grep clean).
+- watcher/main.py GreetingAnnouncer._alert: spoken immediately on
+  accepted wave (timer started first, so main delay unaffected),
+  same cooldown/pending guard = one alert per accepted wave,
+  failure isolated both ways, dry-run logs DRY-RUN would alert +
+  delayed DRY-RUN would speak, health last_wave_alert, startup
+  log wave_alert=<entity|disabled>.
+- Tests: 17 new in tests/test_wave_alert.py (alert immediate +
+  main delayed, secret-handshake phrasing/no name/no someone,
+  rotation, blank disabled, failure isolation both ways,
+  duplicate/cooldown single alert, dry-run both, zero-delay
+  order, config env/validation; nameless default/render/all
+  bands, named unchanged, env name honoured).
+
+## Wave camera show (mega-cook, 2026-12-23)
+- On accepted wave, bedroom Echo also shows front-door camera
+  IMMEDIATELY (reuse show_camera media player/command), go-home
+  after show_home_after_seconds. Sustained-motion 30s show
+  unchanged for strangers. watcher/show_camera.py CameraShow
+  shared controller (motion thread + announcer, one go-home
+  timer, shared cooldown).
+- Cooldown decision: wave show BYPASSES motion-show cooldown
+  (family arrival outranks recent stranger show; greeting
+  cooldown limits waves) but REFRESHES it, so sustained motion
+  won't re-show same arrival; failed show still consumes it.
+- Failure isolation every leg (alert/show/home/greeting),
+  duplicate wave = single set, dry-run logs all legs, health
+  last_wave_camera_show.
+- Tests: 13 new in tests/test_wave_show.py (order alert->show->
+  home->main, blank player/alert combos, each leg failure,
+  duplicate single set, dry-run all, cooldown bypass/refresh/
+  failed-consumes, go-home reset). Independent QA checklist
+  folded in before publish.
+- NOT yet verified live: needs publish + CasaOS tag + env, then
+  wave: bedroom alert+camera at once, home ~15s, greeting ~25s.
+
+## Real-wave geometry (Tapo video 2026-12-23 12:42) + QA P0 fold-ins
+- Geometry assumptions from video: high-angle corridor camera,
+  auto pan/tilt tracks him (landmarks shift during wave), right
+  hand, elbow bent ~90deg, hand beside/slightly above head,
+  moderate left-right amplitude, repeated bursts ~20s waiting for
+  feedback, enters ~22s after first wave (25s greeting delay fits
+  gate-to-door). Detector: bent-elbow gate passes hand-at-head
+  height even below shoulder line; wrist_x now relative to
+  shoulder_x (Sample.shoulder_x from frames) cancels pan drift;
+  candidate segments include each raised burst bounded by hand
+  lowering, so burst-pause-burst over long watch doesn't dilute
+  raised fraction; early exit fires on first good burst.
+- Tests: 8 new in tests/test_real_geometry.py (bent-elbow head
+  height, below-shoulder-line, pan drift relative + fallback,
+  burst-pause-burst, early exit, 20s repeated bursts, pan+walking
+  rejected).
+- Independent QA P0 fixes: double-cooldown stranding
+  (SustainedMotion.defer — lingering stranger re-fires after
+  shared cooldown), stale go-home generation guard + serialized
+  shows, greeting/home timer-failure never wedges pending/thread,
+  alert+show legs on daemon thread in production (slow HA legs
+  can't block watcher/greeting timer), failure combos + no stamps
+  on failure, duplicate lifecycle, config player validation /
+  env stripping / non-finite rejection, health last_camera_home
+  pre-seeded + dry-run home stamp. Tests: 11 new in
+  tests/test_wave_qa.py.
+- Residual live unknowns (manual): alert announce vs camera show
+  on same bedroom Echo (cut-off/overlay), stream load within 15s
+  home window, wife-wave nameless (greeting-name env unset),
+  stranger 30s show unchanged, old instant-motion routine off.

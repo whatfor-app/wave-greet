@@ -5,6 +5,7 @@ ha_url: "http://127.0.0.1:8123"        # HA on the same NAS; else its LAN IP
 ha_token: "CHANGE_ME"                  # long-lived token, see ha/SETUP.md
 person_sensor_entity: "binary_sensor.CHANGE_ME"   # Tapo person detection
 alexa_notify_entity: "notify.CHANGE_ME"           # Alexa Media Player notify
+# wave_alert_notify_entity: "notify.bedroom_echo_announce"  # optional: IMMEDIATE secret-handshake alert on bedroom Echo (+ immediate camera show if show_camera_media_player set)
 
 # Optional: only greet if this entity is in the required state.
 # presence_entity: "person.you"
@@ -22,7 +23,7 @@ watch_window_seconds: 8
 sample_fps: 6
 frame_max_width: 640                   # downscale before Pose (0 = native)
 use_ha_camera_stream: true             # MJPEG stream; snapshots only as fallback
-greeting_name: "friend"
+# greeting_name: ""                    # optional; blank = nameless (anyone in household may wave)
 greeting_template: "Welcome home, {name}. It's {time}."
 smart_greeting: true                   # time-of-day phrasing; outside weather only on morning first wave, indoor temp on arrival
 # weather_entity: "weather.home"       # blank = auto-discover first weather.*

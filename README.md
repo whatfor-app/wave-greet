@@ -60,7 +60,7 @@ Alexa Media Player notify entity, long-lived token (`ha/SETUP.md`).
          WAVE_GREET_CAMERA_ENTITY: "camera.CHANGE_ME"
          WAVE_GREET_USE_HA_CAMERA_PROXY: "true"
          WAVE_GREET_DRY_RUN: "true"
-         WAVE_GREET_GREETING_NAME: "friend"
+         # WAVE_GREET_GREETING_NAME: ""   # optional; blank = nameless
    ```
    (`WAVE_GREET_HA_URL` assumes HA runs on the same NAS; otherwise use
    HA's LAN address.)
@@ -106,7 +106,7 @@ You want roughly ≥1 GB RAM free. The image is ~700 MB–1 GB on disk
    ```
    Walk in front of the camera and wave. You want log lines:
    `person detected` → `wave check: is_wave=True` →
-   `DRY-RUN would speak via notify...: 'Welcome home, friend...'`
+   `DRY-RUN would speak via notify...: 'Welcome home...' (nameless unless WAVE_GREET_GREETING_NAME set)`
 6. Happy? Set `dry_run: false` in `config.yaml`, then
    `docker compose restart wave-greet`. Wave again. Alexa should greet you.
 
@@ -170,6 +170,39 @@ second wave during the delay doesn't queue a duplicate, and the
 10-minute cooldown starts at the wave. The message is rendered when
 spoken, so the time it announces is the time you hear it. Dry-run
 logs `greeting in 25s` then the usual `DRY-RUN would speak...`.
+
+The wave is the household's secret handshake — only family knows
+it — so the greeting is warm and personal but nameless by default
+(anyone in the household may wave; set
+`WAVE_GREET_GREETING_NAME` only if you want a name spoken).
+
+Want the bedroom Echo to know the moment family is at the gate?
+Set one env var and it gets an **immediate** alert on an accepted
+wave — "Secret handshake at the gate — one of us is home!"
+(rotating variants, never a name) — while the main Echo greeting
+stays delayed so it's heard once you're inside. Same
+cooldown/duplicate guard, one alert per accepted wave, and either
+Echo failing never blocks the other:
+
+```
+WAVE_GREET_WAVE_ALERT_NOTIFY_ENTITY=notify.bedroom_echo_announce
+```
+
+Use that Echo's announce notify entity (Developer Tools → States,
+search `notify.`). Blank/unset = main Echo only, as before.
+Dry-run logs `DRY-RUN would alert...` immediately, then the delayed
+`DRY-RUN would speak...`.
+
+On that same wave, if the sustained-motion camera show below is
+configured (`WAVE_GREET_SHOW_CAMERA_MEDIA_PLAYER`), the bedroom
+Echo **also shows the front-door camera immediately** — family
+inside sees who is home, no 30 s wait — then goes home after
+`WAVE_GREET_SHOW_HOME_AFTER_SECONDS` (default 15) as usual. A wave
+show bypasses the motion-show cooldown (family outranks a recent
+stranger show; the greeting cooldown already limits waves) but
+refreshes it, so sustained motion won't redundantly re-show the
+same arrival. Alert, camera show and greeting are
+failure-isolated: any one failing never blocks the others.
 
 ## Sustained-motion camera show (optional, off by default)
 Brief motion at the door is usually a false positive; motion that stays
