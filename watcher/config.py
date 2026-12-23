@@ -75,6 +75,30 @@ class Config:
     tamper_zones: str = ""  # JSON polygons; blank = defaults (MUST calibrate)
     telegram_bot_token: str = ""   # WAVE_GREET_TELEGRAM_BOT_TOKEN, CasaOS only
     telegram_chat_id: str = ""     # WAVE_GREET_TELEGRAM_CHAT_ID, CasaOS only
+    # Stranger linger: pose present >= linger_seconds with no
+    # handshake -> Telegram photo (same bot env as tamper; no env =
+    # log-only). Zero new required env. Optional Echo announce:
+    # linger_alert_notify_entity blank (default) = Telegram only.
+    linger_enabled: bool = True
+    linger_seconds: float = 60.0
+    linger_cooldown_seconds: float = 600.0
+    linger_alert_notify_entity: str = ""  # e.g. notify.bedroom_echo_announce
+    # Crowd at gate: crowd_min_people+ faces (Haar count, no identity)
+    # sustained crowd_seconds -> Telegram photo + bedroom camera show
+    # (crowd_show_camera, reuses show player; go-home included).
+    # Handshake crowd = guests: log/Echo note, no Telegram alarm.
+    crowd_enabled: bool = True
+    crowd_min_people: int = 3
+    crowd_seconds: float = 10.0
+    crowd_cooldown_seconds: float = 600.0
+    crowd_show_camera: bool = True
+    crowd_alert_notify_entity: str = ""  # optional Echo announce/guest note
+    # Stranger photographing: phone-hold pose proxy sustained
+    # photographing_seconds, no handshake -> Telegram "possible
+    # photographing/filming" photo. Pose cannot see the phone.
+    photographing_enabled: bool = True
+    photographing_seconds: float = 5.0
+    photographing_cooldown_seconds: float = 600.0
     health_port: int = 8765
     heartbeat_file: str = "/tmp/wave-greet-heartbeat"
     poll_interval_seconds: float = 2.0   # fallback if websocket unavailable
@@ -123,6 +147,51 @@ class Config:
                 parse_zones(self.tamper_zones)
             except ValueError as exc:
                 out.append(str(exc))
+        if self.linger_enabled:
+            if not math.isfinite(self.linger_seconds) \
+                    or self.linger_seconds <= 0:
+                out.append("linger_seconds must be finite and > 0")
+            if not math.isfinite(self.linger_cooldown_seconds) \
+                    or self.linger_cooldown_seconds < 0:
+                out.append("linger_cooldown_seconds must be finite "
+                           "and >= 0")
+            if self.linger_alert_notify_entity:
+                if self.linger_alert_notify_entity in PLACEHOLDERS:
+                    out.append("linger_alert_notify_entity is a "
+                               "placeholder")
+                elif not self.linger_alert_notify_entity.startswith(
+                        "notify."):
+                    out.append("linger_alert_notify_entity must be a "
+                               "notify.* entity")
+        if self.crowd_enabled:
+            if self.crowd_min_people < 2:
+                out.append("crowd_min_people must be >= 2")
+            if not math.isfinite(self.crowd_seconds) \
+                    or self.crowd_seconds <= 0:
+                out.append("crowd_seconds must be finite and > 0")
+            if not math.isfinite(self.crowd_cooldown_seconds) \
+                    or self.crowd_cooldown_seconds < 0:
+                out.append("crowd_cooldown_seconds must be finite "
+                           "and >= 0")
+            if self.crowd_alert_notify_entity:
+                if self.crowd_alert_notify_entity in PLACEHOLDERS:
+                    out.append("crowd_alert_notify_entity is a "
+                               "placeholder")
+                elif not self.crowd_alert_notify_entity.startswith(
+                        "notify."):
+                    out.append("crowd_alert_notify_entity must be a "
+                               "notify.* entity")
+        if self.photographing_enabled:
+            if not math.isfinite(self.photographing_seconds) \
+                    or self.photographing_seconds <= 0:
+                out.append("photographing_seconds must be finite "
+                           "and > 0")
+            if not math.isfinite(self.photographing_cooldown_seconds) \
+                    or self.photographing_cooldown_seconds < 0:
+                out.append("photographing_cooldown_seconds must be "
+                           "finite and >= 0")
+        if (self.tamper_enabled or self.linger_enabled
+                or self.crowd_enabled or self.photographing_enabled):
             # Half-configured Telegram is a mistake worth surfacing;
             # both blank is the deliberate log-only calibration mode.
             if bool(self.telegram_bot_token.strip()) != \

@@ -20,6 +20,9 @@ from .config import Config, load_config
 from .cooldown import Cooldown
 from .greeting import SmartGreeter, render_template, wave_alert_message
 from .ha_client import HAClient, HAError
+from .crowd import CrowdGuard
+from .linger import LingerGuard, episode_watch_seconds
+from .photographing import PhotographingGuard
 from .show_camera import CameraShow, start_show_camera_thread
 from .tamper import TamperGuard
 from .wave import detect_wave_early, detect_wave_either_hand
@@ -318,7 +321,11 @@ def run(cfg: Config) -> int:
              "greeting_pending": False, "last_wave_alert": None,
              "last_wave_camera_show": None, "last_camera_home": None,
              "last_camera_show": None, "last_tamper_alert": None,
-             "last_tamper_would_alert": None}
+             "last_tamper_would_alert": None, "last_linger_alert": None,
+             "last_linger_would_alert": None, "last_crowd_alert": None,
+             "last_crowd_would_alert": None,
+             "last_photographing_alert": None,
+             "last_photographing_would_alert": None}
     # One shared controller: wave shows immediately (family),
     # sustained-motion thread shows after 30s (strangers), same
     # go-home timer and shared cooldown (wave bypasses+refreshes).
@@ -334,6 +341,27 @@ def run(cfg: Config) -> int:
         cfg, state,
         runner=lambda fn: threading.Thread(
             target=fn, daemon=True, name="tamper-alert").start())
+    # Stranger linger: pose present >=60s, no handshake -> Telegram
+    # photo via the same sender (no env = log-only). Optional Echo
+    # announce only if linger_alert_notify_entity is set.
+    linger = LingerGuard(
+        cfg, state, sender=tamper.sender, speaker=ha.speak,
+        runner=lambda fn: threading.Thread(
+            target=fn, daemon=True, name="linger-alert").start())
+    # Crowd at gate: 3+ faces (Haar count, no identity) sustained
+    # 10s -> Telegram + bedroom camera show; handshake = guests.
+    crowd = CrowdGuard(
+        cfg, state, sender=tamper.sender, speaker=ha.speak,
+        camera_show=camera_show,
+        runner=lambda fn: threading.Thread(
+            target=fn, daemon=True, name="crowd-alert").start())
+    # Stranger photographing: sustained phone-hold pose proxy, no
+    # handshake -> Telegram "possible photographing/filming".
+    photographing = PhotographingGuard(
+        cfg, state, sender=tamper.sender,
+        runner=lambda fn: threading.Thread(
+            target=fn, daemon=True, name="photographing-alert").start())
+    guards_all = (tamper, linger, crowd, photographing)
     start_health_server(cfg, state)
     # Independent thread: sustained-motion check must keep running while
     # the main loop blocks waiting/watching. No-op if not configured.
@@ -353,34 +381,86 @@ def run(cfg: Config) -> int:
              cfg.tamper_watch_seconds,
              "configured" if tamper.sender.configured
              else "log-only (no env)")
+    log.info("linger guard: %s threshold=%.0fs cooldown=%.0fs "
+             "telegram=%s echo_announce=%s",
+             "enabled" if linger.enabled else "disabled",
+             cfg.linger_seconds, cfg.linger_cooldown_seconds,
+             "configured" if linger.sender.configured
+             else "log-only (no env)",
+             cfg.linger_alert_notify_entity or "disabled")
+    log.info("crowd guard: %s min_people=%d seconds=%.0fs show=%s "
+             "telegram=%s echo_announce=%s",
+             "enabled" if crowd.enabled else "disabled",
+             cfg.crowd_min_people, cfg.crowd_seconds,
+             cfg.crowd_show_camera,
+             "configured" if crowd.sender.configured
+             else "log-only (no env)",
+             cfg.crowd_alert_notify_entity or "disabled")
+    log.info("photographing guard: %s seconds=%.0fs telegram=%s",
+             "enabled" if photographing.enabled else "disabled",
+             cfg.photographing_seconds,
+             "configured" if photographing.sender.configured
+             else "log-only (no env)")
     while True:
         heartbeat(cfg, state)
         state["status"] = "waiting_for_person"
         ha.wait_for_person(cfg.person_sensor_entity,
                            cfg.person_sensor_on_state,
                            cfg.poll_interval_seconds)
-        watch_seconds = max(cfg.watch_window_seconds,
-                            cfg.tamper_watch_seconds) \
-            if tamper.enabled else cfg.watch_window_seconds
+        watch_seconds = episode_watch_seconds(
+            cfg, tamper.enabled, linger.enabled, crowd.enabled,
+            photographing.enabled)
+        guards = [name for name, guard in (("tamper", tamper),
+                                           ("linger", linger),
+                                           ("crowd", crowd),
+                                           ("photographing",
+                                            photographing))
+                  if guard.enabled]
         log.info("person detected; watching %.0fs for a wave%s",
                  cfg.watch_window_seconds,
-                 f" (tamper watch to {watch_seconds:.0f}s while "
-                 "person present)" if tamper.enabled else "")
+                 f" ({'+'.join(guards)} watch to {watch_seconds:.0f}s "
+                 "while person present)" if guards else "")
         state["status"] = "watching"
         heartbeat(cfg, state)
-        tamper.begin_episode()
+        for guard in guards_all:
+            guard.begin_episode()
+        last_person = {"t": None}
+
+        def observer(frame, jpeg, left_s, right_s, t):
+            if left_s is not None or right_s is not None:
+                last_person["t"] = t
+            for guard in guards_all:
+                if guard.enabled:
+                    guard.observe(frame, jpeg, left_s, right_s, t)
+
+        def extend_check(elapsed):
+            # Any guard may keep the watch alive: linger (person
+            # present, gone-8s), tamper (gone-4s), crowd (qualifying
+            # count recent), photographing (candidate hold recent).
+            # Crowd/photographing also extend while a pose person is
+            # present so a crowd can form / phone come up after the
+            # wave window even if linger+tamper are disabled; the
+            # episode cap bounds total CPU either way.
+            for guard in guards_all:
+                if guard.enabled and guard.should_extend_watch(elapsed):
+                    return True
+            if (crowd.enabled or photographing.enabled) \
+                    and last_person["t"] is not None:
+                return time.monotonic() - last_person["t"] <= 8.0
+            return False
+
         try:
             from .frames import collect_samples
             left, right, early = collect_samples(
                 cfg, ha, tracker,
                 early_check=lambda l, r: detect_wave_early(l, r, cfg.wave),
-                observer=tamper.observe if tamper.enabled else None,
+                observer=observer if guards else None,
                 watch_seconds=watch_seconds,
-                extend_check=tamper.should_extend_watch
-                if tamper.enabled else None)
+                extend_check=extend_check if guards else None)
         except Exception as exc:
             log.error("frame capture/tracking failed: %s", exc)
-            tamper.finish_episode(wave_detected=False)
+            for guard in guards_all:
+                guard.finish_episode(wave_detected=False)
             time.sleep(5)
             continue
 
@@ -388,13 +468,16 @@ def run(cfg: Config) -> int:
         log.info("wave check: is_wave=%s reversals=%d raised=%.2f reason=%s %s",
                  result.is_wave, result.reversals, result.raised_fraction,
                  result.reason, result.geometry)
-        # Tamper decision at episode end: a wave anywhere in the
-        # episode exempts (family), otherwise scored interaction
-        # alerts/logs. Isolated — never blocks greeting legs.
-        tamper.finish_episode(wave_detected=result.is_wave)
+        # Tamper + linger decisions at episode end: a wave anywhere
+        # in the episode exempts both (family), otherwise scored
+        # interaction / long presence alerts/logs. Isolated — never
+        # blocks greeting legs.
+        for guard in guards_all:
+            guard.finish_episode(wave_detected=result.is_wave)
         if not result.is_wave:
             continue
-        tamper.note_handshake()
+        for guard in guards_all:
+            guard.note_handshake()
         state["last_wave"] = datetime.now().isoformat(timespec="seconds")
         if not presence_ok(cfg, ha):
             log.info("wave seen but presence condition not met; no greeting")

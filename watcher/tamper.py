@@ -16,12 +16,54 @@ walks the corridor length toward the door. Consequences baked in:
 
 - Absolute pixel zones drift: when the camera pans to follow the
   person, the background (and zones) move opposite. So zone geometry
-  is anchored by estimating background shift with ORB feature matching
-  between sampled frames (~2 fps on a 320px grey copy) and translating
-  the zone polygons by the accumulated shift. Frames where matching
-  fails are "unanchored": reach-in from them never scores, and
-  pose-relative signals from them are capped below the alert
-  threshold. Never alert on geometry we couldn't anchor.
+  is anchored by estimating background shift between sampled frames
+  (~2 fps on a 320px grey copy) and translating the zone polygons by
+  the accumulated shift. Frames where estimation fails are
+  "unanchored": reach-in from them never scores, and pose-relative
+  signals from them are capped below the alert threshold.
+
+Camera-motion estimation (general method, not tuned to any one
+clip): a pan/tilt tracking camera produces a dominant *translation*
+of the background between close samples, so two independent
+translation estimators are combined, cheapest trustworthy first:
+
+1. ORB feature matching (primary when the scene has texture): the
+   median matched displacement rejects the moving person, who is a
+   minority of features. Confidence combines consensus *fraction*
+   with *absolute* inlier count (see anchor_confidence) — a low
+   fraction with dozens of agreeing features is still evidence, and
+   8/8 inliers on a plain wall is not 100% certainty. A lowered FAST
+   threshold raises recall in feature-poor scenes; the consensus
+   confidence, not the detector, guards precision.
+2. Phase correlation (cv2.phaseCorrelate, fallback when ORB is
+   weak): a global Fourier method needing no keypoints, so plain
+   walls / night IR that starve ORB still yield a shift from floor
+   tiles, door edges and other large structure. It is robust to
+   global illumination change, and a Hann window downweights frame
+   edges (including fixed camera overlays, which otherwise vote for
+   zero shift). Its peak response (0..1) is mapped with sqrt onto
+   the same confidence scale; response is peak sharpness, not a
+   probability. When ORB and phase estimates agree, confidence is
+   boosted (two independent estimators concurring); when ORB is
+   already strong, phase is not even run (CPU cap on the NAS).
+
+Rejected alternatives: ECC alignment (iterative, convergence-prone,
+CPU-heavy for a translation-dominant problem) and sparse optical
+flow (needs the same corners whose absence breaks ORB, and tracks
+person points happily). CLAHE preprocessing was also skipped: it
+amplifies sensor noise and overlays, while phase correlation is
+already illumination-robust.
+
+Limits, honestly: translation is an approximation — pan/tilt also
+rotates/scales/perspectives the scene, periodic structures (tiles)
+can split the phase peak, and a person filling the frame
+contaminates both estimators. Those failures mostly show up as low
+confidence, which is the point: confidence gates scoring (>=0.45)
+and bare-threshold alerting (>=0.60). On estimation failure the
+reference frame is refreshed to the current frame (visual-odometry
+style) so one bad interval cannot poison the rest of the episode
+with ever-growing drift vs a stale reference; the motion lost in
+the gap is paid for with a confidence discount on the next success.
 - Person-centred framing makes pose-relative cues stable: the person
   is near centre, so "hand at/below hip + body adjacent to zone" and
   "body stationary near zone" survive pan even when anchoring drops.
@@ -32,8 +74,19 @@ walks the corridor length toward the door. Consequences baked in:
   body adjacent to the shifted zone plus sustained wrist-in-zone, or
   a reach+bend / bend+linger combination; bend needs a low hand held
   at the zone, linger needs near-stationary dwell. The alert photo
-  must be an evidence frame with the person adjacent to the zone and
-  high anchor confidence, otherwise the episode is log-only.
+  must be an evidence frame with the person adjacent to the zone.
+  Anchor confidence then decides by strength: a bare-threshold
+  score (4) needs high confidence (>=0.60) or it is log-only
+  would-alert, but a *strong* score (>=5, i.e. multiple sustained
+  signals combined — reach+bend+linger, sustained reach+bend, ...)
+  alerts even at 0% anchor confidence, with the caption saying so.
+  Rationale: strong scores cannot be produced by the brief-entry
+  false shapes (they score 0), reach points inside a strong score
+  were earned while anchoring was proven, bend/linger are
+  pose-relative and pan-stable, and the adjacent-person photo lets
+  the human verify. A 0% confidence reading late in an episode
+  (plain walls, fast pan) must not veto that evidence; equally, a
+  bare 4 on untrusted geometry stays log-only.
 
 Alerting: direct Telegram Bot API sendPhoto (bot is standalone, not in
 HA). Token + chat_id come from CasaOS env only, are never logged, and
@@ -78,10 +131,23 @@ BEND_MIN_SECONDS = 2.0        # low hand at zone held this long
 LINGER_MIN_SECONDS = 8.0      # near-stationary at zone this long
 LINGER_MAX_DRIFT = 0.05       # body-centre movement over linger window
 ZONE_ADJACENCY_MARGIN = 0.08  # body centre within zone bbox + margin
-# Anchor quality: moderate confidence may score, but a Telegram
-# alert needs high confidence on the evidence frame itself.
+# Anchor quality: moderate confidence may score reach, but a
+# bare-threshold Telegram alert needs high confidence on the
+# evidence frame. A strong score (>= STRONG_ALERT_SCORE: multiple
+# sustained signals combined) alerts at any confidence, captioned
+# as low-confidence — see module docstring. Scoring gate unchanged:
+# unanchored / low-confidence reach still never scores.
 MIN_ANCHOR_CONFIDENCE = 0.45
 ALERT_ANCHOR_CONFIDENCE = 0.60
+STRONG_ALERT_SCORE = ALERT_THRESHOLD + 1
+# ORB consensus: inliers within this normalised displacement of the
+# (refined) median. 0.02 was too tight for pan+tilt perspective
+# spread across a corridor (true background displacement varies
+# with depth); 0.03 is still small vs zone widths (0.12-0.29).
+INLIER_TOLERANCE = 0.03
+# Absolute-evidence scale for anchor_confidence: this many agreeing
+# features count as full absolute evidence.
+FULL_EVIDENCE_INLIERS = 24
 HANDSHAKE_WINDOW_SECONDS = 180.0   # +-3 min family exemption
 DEFAULT_COOLDOWN_SECONDS = 600.0   # 10 min between tamper alerts
 
@@ -177,65 +243,126 @@ def point_in_polygon(x: float, y: float, polygon) -> bool:
     return inside
 
 
+def anchor_confidence(inlier_count: int, total: int) -> float:
+    """Confidence from ORB consensus: fraction AND absolute count.
+
+    sqrt(fraction * min(1, inliers / FULL_EVIDENCE_INLIERS)).
+    Fraction alone (the old semantics) failed both ways: dozens of
+    agreeing features at a low fraction read as ~0 when night-IR /
+    fast-pan / person-dominated frames scatter the rest, while 8/8
+    inliers on a plain wall read as 1.0. Now e.g. 30/100 -> 0.55
+    (scoring-grade), 8/8 -> 0.58 (not alert-grade), 40/50 -> 0.89.
+    This is evidence strength on a 0..1 scale, not a probability."""
+    if total <= 0 or inlier_count <= 0:
+        return 0.0
+    fraction = inlier_count / total
+    absolute = min(1.0, inlier_count / FULL_EVIDENCE_INLIERS)
+    return math.sqrt(fraction * absolute)
+
+
+def _median(values) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def _shift_estimate(pairs):
+    """(dx, dy, confidence, inliers, total) or None if too few pairs.
+
+    Two-pass median: the per-axis median can land between clusters
+    (dx median from one subset, dy from another) leaving ~0 inliers
+    around a perfectly good shift, so refine once on pairs near the
+    first median before counting inliers within INLIER_TOLERANCE."""
+    pairs = list(pairs)
+    if len(pairs) < 8:
+        return None
+    displacements = [(p[1][0] - p[0][0], p[1][1] - p[0][1])
+                     for p in pairs]
+    dx = _median(d[0] for d in displacements)
+    dy = _median(d[1] for d in displacements)
+    near = [d for d in displacements
+            if abs(d[0] - dx) <= 0.05 and abs(d[1] - dy) <= 0.05]
+    if len(near) >= 4:
+        dx = _median(d[0] for d in near)
+        dy = _median(d[1] for d in near)
+    inliers = sum(1 for d in displacements
+                  if abs(d[0] - dx) <= INLIER_TOLERANCE
+                  and abs(d[1] - dy) <= INLIER_TOLERANCE)
+    return (dx, dy, anchor_confidence(inliers, len(pairs)),
+            inliers, len(pairs))
+
+
 def median_shift(pairs) -> tuple[float, float, float] | None:
     """Median displacement from matched feature pairs.
 
     pairs: iterable of ((x1, y1), (x2, y2)) in normalised coords.
-    Returns (dx, dy, inlier_fraction) where inliers agree with the
-    median within 0.02, or None if too few pairs. Median (not mean)
-    so the moving person — a minority of features — can't drag the
-    background estimate."""
-    pairs = list(pairs)
-    if len(pairs) < 8:
+    Returns (dx, dy, confidence) — confidence per anchor_confidence,
+    not a raw inlier fraction — or None if too few pairs. Median
+    (not mean) so the moving person — a minority of features —
+    can't drag the background estimate."""
+    est = _shift_estimate(pairs)
+    if est is None:
         return None
-    dxs = sorted(p[1][0] - p[0][0] for p in pairs)
-    dys = sorted(p[1][1] - p[0][1] for p in pairs)
-    mid = len(pairs) // 2
-    dx = dxs[mid] if len(dxs) % 2 else (dxs[mid - 1] + dxs[mid]) / 2
-    dy = dys[mid] if len(dys) % 2 else (dys[mid - 1] + dys[mid]) / 2
-    inliers = sum(1 for p in pairs
-                  if abs((p[1][0] - p[0][0]) - dx) <= 0.02
-                  and abs((p[1][1] - p[0][1]) - dy) <= 0.02)
-    return dx, dy, inliers / len(pairs)
+    return est[0], est[1], est[2]
 
 
 class PanAnchor:
-    """Estimate accumulated background shift vs episode start via ORB.
+    """Estimate accumulated background shift vs episode start.
 
-    The camera pans to keep the person centred, so zones (fixed in
-    the world) translate opposite the pan. Each estimate compares the
-    current frame to the previous anchored frame and accumulates.
-    Anchored=False when matching fails (blur, person fills frame,
-    night IR): caller must not score reach-in from such frames.
-    cv2 is imported lazily; if unavailable, always unanchored.
+    Estimator chain (see module docstring for rationale/limits):
+    ORB median consensus primary, phase correlation fallback when
+    ORB is weak (feature-poor walls / night IR), agreement boost
+    when both concur. Each estimate compares the current frame to
+    the previous sampled frame and accumulates; on failure the
+    reference refreshes to the current frame so drift vs a stale
+    reference cannot poison the rest of the episode (the lost gap
+    motion discounts the next success's confidence).
+    Anchored=False when estimation fails: caller must not score
+    reach-in from such frames. cv2 is imported lazily; if
+    unavailable, always unanchored.
     """
 
     def __init__(self, cv2_module=None, min_interval: float = 0.5,
-                 min_inlier_fraction: float = MIN_ANCHOR_CONFIDENCE,
-                 max_step: float = 0.18):
+                 min_confidence: float = MIN_ANCHOR_CONFIDENCE,
+                 max_step: float = 0.18, **legacy_kw):
+        # min_inlier_fraction was the pre-recalibration name; its
+        # value was always compared as a 0..1 gate, so accept it as
+        # an alias for min_confidence.
+        if "min_inlier_fraction" in legacy_kw:
+            min_confidence = legacy_kw.pop("min_inlier_fraction")
+        if legacy_kw:
+            raise TypeError(f"unexpected kwargs {sorted(legacy_kw)}")
         self._cv2 = cv2_module
         self._cv2_tried = cv2_module is not None
         self.min_interval = min_interval
-        self.min_inlier_fraction = min_inlier_fraction
+        self.min_confidence = min_confidence
         self.max_step = max_step  # a bigger jump = bad match, reject
         self.dx = 0.0
         self.dy = 0.0
         self.anchored = False
-        self.confidence = 0.0       # last ORB inlier fraction
+        self.confidence = 0.0       # last estimate's confidence
         self.matched_updates = 0    # successful shift estimates
+        self.last_method = "none"   # orb / phase / orb+phase / ...
         self._prev_gray = None
         self._prev_kp = None
         self._prev_des = None
         self._last_t = None
         self._orb = None
+        self._hann = None
+        self._hann_shape = None
+        self._failed_updates = 0    # consecutive failures (gap)
 
     def reset(self) -> None:
         self.dx = self.dy = 0.0
         self.anchored = False
         self.confidence = 0.0
         self.matched_updates = 0
+        self.last_method = "none"
         self._prev_gray = self._prev_kp = self._prev_des = None
         self._last_t = None
+        self._failed_updates = 0
 
     def _load_cv2(self):
         if not self._cv2_tried:
@@ -249,6 +376,60 @@ class PanAnchor:
                 self._cv2 = None
         return self._cv2
 
+    def _orb_estimate(self, cv2, gray, kp, des):
+        """(dx, dy, confidence) from ORB median consensus, or None."""
+        if (des is None or kp is None or len(kp) < 8
+                or self._prev_des is None or self._prev_kp is None
+                or len(self._prev_kp) < 8):
+            return None
+        matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+        matches = matcher.match(self._prev_des, des)
+        gh, gw = gray.shape[0], gray.shape[1]
+        pairs = []
+        for m in matches:
+            if m.distance > 64:
+                continue
+            p1 = self._prev_kp[m.queryIdx].pt
+            p2 = kp[m.trainIdx].pt
+            pairs.append(((p1[0] / gw, p1[1] / gh),
+                          (p2[0] / gw, p2[1] / gh)))
+        est = _shift_estimate(pairs)
+        if est is None:
+            return None
+        return est[0], est[1], est[2]
+
+    def _phase_estimate(self, cv2, gray):
+        """(dx, dy, confidence) from phase correlation, or None.
+
+        Global translation estimate needing no keypoints — the
+        feature-poor fallback. phaseCorrelate(prev, curr) returns
+        the shift of curr's content relative to prev (same sign
+        convention as ORB pair displacements) in pixels, plus a
+        peak response 0..1 mapped via sqrt onto the confidence
+        scale. Hann window downweights edges/overlays."""
+        if self._prev_gray is None:
+            return None
+        gh, gw = gray.shape[0], gray.shape[1]
+        if tuple(self._prev_gray.shape[:2]) != (gh, gw):
+            return None
+        if self._hann_shape != (gw, gh):
+            self._hann = cv2.createHanningWindow((gw, gh), cv2.CV_32F)
+            self._hann_shape = (gw, gh)
+        (px, py), response = cv2.phaseCorrelate(
+            self._prev_gray.astype("float32"),
+            gray.astype("float32"), self._hann)
+        if not (math.isfinite(px) and math.isfinite(py)
+                and math.isfinite(response)):
+            return None
+        confidence = math.sqrt(min(1.0, max(0.0, float(response))))
+        return px / gw, py / gh, confidence
+
+    def _plausible(self, step_dx: float, step_dy: float) -> bool:
+        return (abs(step_dx) <= self.max_step
+                and abs(step_dy) <= self.max_step
+                and abs(self.dx + step_dx) <= 0.50
+                and abs(self.dy + step_dy) <= 0.40)
+
     def update(self, frame, t: float) -> bool:
         """Feed a sampled frame (ndarray BGR or None). Returns anchored
         for this frame. First frame of an episode is the reference:
@@ -257,6 +438,7 @@ class PanAnchor:
         if frame is None:
             self.anchored = False
             self.confidence = 0.0
+            self.last_method = "none"
             return False
         if self._last_t is not None and t - self._last_t < self.min_interval:
             return self.anchored
@@ -264,6 +446,7 @@ class PanAnchor:
         if cv2 is None:
             self.anchored = False
             self.confidence = 0.0
+            self.last_method = "none"
             return False
         try:
             h, w = frame.shape[0], frame.shape[1]
@@ -272,51 +455,76 @@ class PanAnchor:
                      if scale < 1.0 else frame)
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             if self._orb is None:
-                self._orb = cv2.ORB_create(nfeatures=300)
+                # Lowered FAST threshold: recall on plain walls /
+                # IR; consensus confidence guards precision.
+                self._orb = cv2.ORB_create(nfeatures=300,
+                                           fastThreshold=12)
             kp, des = self._orb.detectAndCompute(gray, None)
             self._last_t = t
-            if des is None or kp is None or len(kp) < 8:
-                self.anchored = False
-                self.confidence = 0.0
-                return False
-            if self._prev_des is None:
+            if self._prev_gray is None:
                 # Episode reference frame: zones are only *assumed*
                 # correct here, so confidence stays 0 until a real
-                # background match proves the shift estimate.
+                # background estimate proves the shift.
                 self._prev_gray, self._prev_kp, self._prev_des = gray, kp, des
                 self.anchored = True
                 self.confidence = 0.0
+                self.last_method = "reference"
                 return True
-            matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-            matches = matcher.match(self._prev_des, des)
-            gh, gw = gray.shape[0], gray.shape[1]
-            pairs = []
-            for m in matches:
-                if m.distance > 64:
-                    continue
-                p1 = self._prev_kp[m.queryIdx].pt
-                p2 = kp[m.trainIdx].pt
-                pairs.append(((p1[0] / gw, p1[1] / gh),
-                              (p2[0] / gw, p2[1] / gh)))
-            est = median_shift(pairs)
-            if est is None:
+            orb = self._orb_estimate(cv2, gray, kp, des)
+            # Phase correlation only when ORB is not already
+            # alert-grade: CPU cap, and ORB's person-outlier
+            # rejection is preferred when it is confident.
+            phase = None
+            if orb is None or orb[2] < ALERT_ANCHOR_CONFIDENCE:
+                phase = self._phase_estimate(cv2, gray)
+            chosen = None
+            method = "none"
+            if orb is not None and phase is not None and \
+                    abs(orb[0] - phase[0]) <= INLIER_TOLERANCE and \
+                    abs(orb[1] - phase[1]) <= INLIER_TOLERANCE:
+                # Independent estimators concur: average the shift,
+                # combine confidence as 1-(1-a)(1-b).
+                combined = min(0.95, 1.0 - (1.0 - orb[2])
+                               * (1.0 - phase[2]))
+                chosen = ((orb[0] + phase[0]) / 2,
+                          (orb[1] + phase[1]) / 2, combined)
+                method = "orb+phase"
+            elif orb is not None and orb[2] >= self.min_confidence:
+                chosen, method = orb, "orb"
+            elif phase is not None and phase[2] >= self.min_confidence:
+                chosen, method = phase, "phase"
+            # Best available confidence, reported even on failure so
+            # logs/captions show how close estimation came.
+            best_confidence = max(
+                [est[2] for est in (orb, phase) if est is not None]
+                or [0.0])
+            if (chosen is None or chosen[2] < self.min_confidence
+                    or not self._plausible(chosen[0], chosen[1])):
+                # Weak estimate, implausible jump, or zones drifted
+                # so far they are probably off-frame/wrong:
+                # unanchored. Refresh the reference to this frame
+                # so the next sample estimates a small inter-frame
+                # step instead of compounding drift vs a stale
+                # reference (which locked anchoring out for the
+                # rest of an episode after one fast pan).
                 self.anchored = False
-                self.confidence = 0.0
+                self.confidence = best_confidence
+                self.last_method = method if chosen is not None else "none"
+                self._failed_updates += 1
+                self._prev_gray, self._prev_kp, self._prev_des = gray, kp, des
                 return False
-            step_dx, step_dy, inliers = est
-            self.confidence = inliers
-            if (inliers < self.min_inlier_fraction
-                    or abs(step_dx) > self.max_step
-                    or abs(step_dy) > self.max_step
-                    or abs(self.dx + step_dx) > 0.50
-                    or abs(self.dy + step_dy) > 0.40):
-                # Weak match, implausible jump, or zones drifted so
-                # far they are probably off-frame/wrong: unanchored.
-                self.anchored = False
-                return False
+            step_dx, step_dy, confidence = chosen
+            if self._failed_updates:
+                # Motion during the failed gap is unknown; discount
+                # (floor 0.70x) rather than pretend the accumulated
+                # shift is exact.
+                confidence *= max(0.70, 0.90 ** self._failed_updates)
+                self._failed_updates = 0
             self.dx += step_dx
             self.dy += step_dy
             self.matched_updates += 1
+            self.confidence = confidence
+            self.last_method = method
             self._prev_gray, self._prev_kp, self._prev_des = gray, kp, des
             self.anchored = True
             return True
@@ -324,6 +532,7 @@ class PanAnchor:
             log.warning("tamper: pan anchor failed (%s)", exc)
             self.anchored = False
             self.confidence = 0.0
+            self.last_method = "none"
             return False
 
 
@@ -350,7 +559,10 @@ class _ZoneState:
     best_confidence: float = 0.0
     best_adjacent: bool = False
     best_centre: tuple | None = None
-    _best_rank: tuple = (-1, -1.0)
+    # (alert-grade-confidence tier, score, reach+bend seconds):
+    # a later low-confidence frame must not erase an earlier
+    # alert-grade evidence frame just because the score grew.
+    _best_rank: tuple = (-1, -1, -1.0)
 
     @property
     def score(self) -> int:
@@ -669,14 +881,25 @@ class TamperGuard:
             # photo must show that, never an empty corridor.
             if (person and adjacent and (inside or low)
                     and (jpeg or frame is not None)):
-                rank = (zs.score, zs.reach_seconds + zs.bend_seconds)
+                # Effective confidence of THIS frame: raw estimate
+                # confidence when anchored, capped at the scoring
+                # gate when not (a rejected estimate must not pass
+                # the alert gate, but 0% would misreport a near
+                # miss). Alert-grade frames outrank later
+                # low-confidence ones regardless of score growth —
+                # otherwise confidence collapsing late in a strong
+                # interaction overwrites good evidence with 0%.
+                effective = confidence if anchored else min(
+                    confidence, MIN_ANCHOR_CONFIDENCE)
+                rank = (1 if effective >= ALERT_ANCHOR_CONFIDENCE else 0,
+                        zs.score, zs.reach_seconds + zs.bend_seconds)
                 if rank > zs._best_rank:
                     zs._best_rank = rank
                     zs.best_jpeg = jpeg
                     zs.best_frame = None if jpeg else (
                         frame.copy() if hasattr(frame, "copy") else frame)
                     zs.best_shift = (dx, dy)
-                    zs.best_confidence = confidence if anchor_ok else 0.0
+                    zs.best_confidence = effective
                     zs.best_adjacent = True
                     zs.best_centre = centre
 
@@ -750,13 +973,14 @@ class TamperGuard:
                     "reasons=%s reach=%.1fs entries=%d bend=%.1fs "
                     "linger=%.1fs rejected_reach=%.1fs "
                     "anchor_shift=(%.2f,%.2f) anchor_confidence=%.2f "
-                    "matched=%d",
+                    "matched=%d method=%s",
                     best.zone.name, best.score, ALERT_THRESHOLD,
                     "; ".join(best.reasons) or "none",
                     best.reach_seconds, best.reach_entries,
                     best.bend_seconds, best.linger_seconds,
                     best.rejected_reach_seconds,
-                    self.anchor.dx, self.anchor.dy, confidence, matched)
+                    self.anchor.dx, self.anchor.dy, confidence, matched,
+                    getattr(self.anchor, "last_method", "unknown"))
             return "below-threshold"
         reason = "; ".join(best.reasons)
         # Family exemption: handshake in same episode (wave_detected
@@ -774,19 +998,33 @@ class TamperGuard:
             log.info("tamper: %s score=%d (%s) — cooldown, no alert",
                      best.zone.name, best.score, reason)
             return "cooldown"
-        # Evidence gate: a Telegram alert needs a frame showing the
-        # person adjacent to the zone with high anchor confidence.
-        # Anything else (misplaced zone, weak pan match, person far
-        # in frame) downgrades to log-only would-alert with reason.
+        # Evidence gate: a Telegram alert always needs a frame
+        # showing the person adjacent to the zone. Anchor confidence
+        # then gates by strength (module docstring): bare-threshold
+        # scores need high confidence, strong scores alert at any
+        # confidence with a low-confidence caption note. The brief
+        # false-alert shapes score 0 and never reach this gate.
+        strong = self._strong_interaction(best)
+        low_confidence = best.best_confidence < ALERT_ANCHOR_CONFIDENCE
         downgrade = None
         if not best.best_adjacent or (best.best_jpeg is None
                                       and best.best_frame is None):
             downgrade = "no person-adjacent evidence frame"
-        elif best.best_confidence < ALERT_ANCHOR_CONFIDENCE:
+        elif low_confidence and not strong:
             downgrade = (f"anchor confidence "
                          f"{best.best_confidence:.2f} < "
-                         f"{ALERT_ANCHOR_CONFIDENCE:.2f}")
-        caption = self._caption(best, reason)
+                         f"{ALERT_ANCHOR_CONFIDENCE:.2f} "
+                         f"at bare-threshold score {best.score}")
+        elif low_confidence and strong:
+            log.info("tamper: strong %s score=%d (%s) alerting despite "
+                     "low anchor confidence %.2f matched=%d method=%s",
+                     best.zone.name, best.score, reason,
+                     best.best_confidence, matched,
+                     getattr(self.anchor, "last_method", "unknown"))
+        caption = self._caption(
+            best, reason,
+            low_confidence_override=bool(
+                low_confidence and strong and downgrade is None))
         if downgrade and not self.cfg.dry_run and self.sender.configured:
             log.info("tamper WOULD-ALERT (downgraded: %s): %s "
                      "anchor_shift=(%.2f,%.2f) matched=%d",
@@ -831,14 +1069,34 @@ class TamperGuard:
             return "alert-failed"
         return "alerted"
 
-    def _caption(self, zs: _ZoneState, reason: str) -> str:
+    @staticmethod
+    def _strong_interaction(zs: _ZoneState) -> bool:
+        """Strong = multiple sustained signals combined, never a
+        brief entry: score >= threshold+1, or the explicit
+        reach+bend+linger combination (kept explicit so the rule
+        survives any future point retuning)."""
+        if zs.score >= STRONG_ALERT_SCORE:
+            return True
+        awarded = zs._awarded
+        return (("reach" in awarded or "reach_sustained" in awarded)
+                and "bend" in awarded and "linger" in awarded)
+
+    def _caption(self, zs: _ZoneState, reason: str,
+                 low_confidence_override: bool = False) -> str:
         when = self.wall_clock().strftime("%d %b, %I:%M %p")
         label = zs.zone.name.replace("_", " ")
         dx, dy = zs.best_shift
+        note = ""
+        if low_confidence_override:
+            note = (f"Low anchor confidence "
+                    f"{zs.best_confidence:.0%} — strong sustained "
+                    f"interaction, alerting anyway; zone outline "
+                    f"may be offset. ")
         return (f"⚠️ {label} interaction — {when}\n"
                 f"Score {zs.score}/{ALERT_THRESHOLD}: {reason}. "
                 f"Anchor confidence {zs.best_confidence:.0%} "
                 f"(shift {dx:+.2f},{dy:+.2f}). "
+                f"{note}"
                 f"No family handshake seen.")
 
     def _best_photo(self, zs: _ZoneState) -> bytes | None:
