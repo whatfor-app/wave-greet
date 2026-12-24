@@ -237,14 +237,25 @@ def _stream_producer(resp, buf: LatestFrameBuffer, stop: threading.Event):
 
 def _snapshot_producer(ha: HAClient, entity: str, buf: LatestFrameBuffer,
                        stop: threading.Event, min_interval: float = 0.0):
+    failures = 0
     while not stop.is_set():
         start = time.monotonic()
         try:
             jpeg = ha.camera_snapshot(entity)
         except Exception as exc:
-            log.warning("snapshot fetch failed: %s", exc)
-            stop.wait(0.5)
+            failures += 1
+            # Log first + every 10th: HA HTTP 500 storms (live
+            # 2026-12-24 10:35, 0.2fps) must not flood the log or
+            # hammer HA; backoff caps at 5s, recovery is logged.
+            if failures == 1 or failures % 10 == 0:
+                log.warning("snapshot fetch failed (x%d): %s",
+                            failures, exc)
+            stop.wait(min(5.0, 0.5 * (2 ** min(failures - 1, 4))))
             continue
+        if failures:
+            log.info("snapshot fetch recovered after %d failures",
+                     failures)
+            failures = 0
         buf.put(jpeg, fetch_ms=(time.monotonic() - start) * 1000)
         # Pace: fetching faster than pose samples just loads HA/camera.
         remaining = min_interval - (time.monotonic() - start)

@@ -14,8 +14,16 @@ between people (live neighbours false-wave 2026-12-23):
   or a second passer-by, starts a fresh timer. Short pose dropouts
   (<= 5 s) don't reset — pose flicker is normal at a door camera.
 - A body-centre jump > 0.12 frame-widths between near-consecutive
-  samples closes the segment too: pose switching identity must not
-  stitch two people's timers together.
+  samples starts a *pending* relocation, it does not instantly
+  close the segment: a pan/tilt tracking camera hunting around one
+  loiterer makes the centre jump and return repeatedly (live
+  2026-12-24: jump_resets=11 in 74s fragmented a 60s+ presence to
+  35s). If the centre returns to the pre-jump neighbourhood within
+  JUMP_RETURN_SECONDS, it is the same loiterer and the segment
+  continues. Only a relocation that persists (one-way identity
+  switch: 40s at x=0.2, then 40s at x=0.6) closes the old segment
+  at its pre-jump end and starts the candidate as a fresh timer,
+  so two people's timers still cannot stitch.
 - Motion-sensor latch with no pose never counts: only pose samples
   build duration, so neighbours walking past (<20 s), a brief
   delivery stop, and curtains/shadows stay silent.
@@ -49,6 +57,7 @@ GONE_END_SECONDS = 8.0             # person gone this long ends watch
 WATCH_MARGIN_SECONDS = 15.0        # watch cap = threshold + this
 MAX_BODY_JUMP = 0.12               # identity switch splits segment
 JUMP_MAX_DT = 2.0                  # jump rule only near-consecutive
+JUMP_RETURN_SECONDS = 6.0          # centre returning within this = jitter
 STILL_STEP = 0.01                  # centre move/sample counted still
 EVIDENCE_REFRESH_SECONDS = 5.0     # best-frame update cadence
 
@@ -173,6 +182,7 @@ class LingerGuard:
         self._jump_resets = 0
         self._last_person_t: float | None = None
         self._last_centre: tuple | None = None
+        self._pending = None  # dict: candidate segment + origin centre
 
     def begin_episode(self) -> None:
         with self._lock:
@@ -230,15 +240,39 @@ class LingerGuard:
         if self._segment is not None and self._last_person_t is not None:
             gap = t - self._last_person_t
             if gap > GAP_RESET_SECONDS:
+                self._pending = None
                 self._close_segment()
                 self._gap_resets += 1
+            elif centre is not None and self._pending is not None:
+                pend = self._pending
+                if abs(centre[0] - pend["origin"][0]) <= MAX_BODY_JUMP:
+                    # Centre returned: pan jitter around one loiterer.
+                    self._pending = None
+                    self._segment.last_t = t
+                elif t - pend["since"] > JUMP_RETURN_SECONDS:
+                    # Persisted relocation = identity switch. Old
+                    # segment ends pre-jump; candidate starts fresh
+                    # from its own first sample.
+                    cand = pend["candidate"]
+                    self._pending = None
+                    self._close_segment()
+                    self._jump_resets += 1
+                    self._segment = cand
+                    self._segments += 1
+                else:
+                    pend["candidate"].last_t = t
+                    self._last_person_t = t
+                    return
             elif (centre is not None and self._last_centre is not None
                     and gap <= JUMP_MAX_DT
                     and abs(centre[0] - self._last_centre[0])
                     > MAX_BODY_JUMP):
-                # Pose identity switch: don't stitch two people.
-                self._close_segment()
-                self._jump_resets += 1
+                # Possible identity switch OR pan jitter: defer.
+                self._pending = {
+                    "origin": self._last_centre, "since": t,
+                    "candidate": _Segment(start_t=t, last_t=t)}
+                self._last_person_t = t
+                return
         if self._segment is None:
             self._segment = _Segment(start_t=t, last_t=t)
             self._segments += 1
@@ -287,7 +321,17 @@ class LingerGuard:
         now = self.clock()
         if wave_detected:
             self._last_handshake_at = now
-        self._close_segment()
+        if self._pending is not None:
+            # Unresolved at episode end: candidate never returned,
+            # treat as relocation (old ends pre-jump).
+            cand = self._pending["candidate"]
+            self._pending = None
+            self._close_segment()
+            if cand.duration > 0:
+                self._segment = cand
+                self._close_segment()
+        else:
+            self._close_segment()
         best = self._best
         duration = best.duration if best is not None else 0.0
         if best is None or duration < self.threshold:

@@ -149,6 +149,27 @@ INLIER_TOLERANCE = 0.03
 # features count as full absolute evidence.
 FULL_EVIDENCE_INLIERS = 24
 HANDSHAKE_WINDOW_SECONDS = 180.0   # +-3 min family exemption
+# Pose-relative interaction path (live miss 2026-12-24): a pan/tilt
+# tracking camera centres the person, so park-frame zones can be
+# perfectly anchored (conf 1.00) yet never adjacent to the tracked
+# body — cabinet starts off-frame in park view and lands centre in
+# tracked framing. Zone geometry alone therefore starves reach/
+# bend/linger. General second path, pan-invariant by construction:
+# sustained deep low hand + bent torso + near-stationary body +
+# rummaging wrist, all pose-relative. Thresholds separate rummage
+# from walk-past arm swing (wrist ~hip+0.08, upright, body moving),
+# resting hand at side (wrist just below hip, upright, still wrist)
+# and brief brushes/pauses (duration).
+POSE_INTERACTION_MIN_SECONDS = 4.5
+POSE_DEEP_HAND_BELOW_HIP = 0.12   # wrist_y >= hip_y + this
+POSE_BENT_TORSO_MAX = 0.20        # hip_y - shoulder_y <= this (bent)
+POSE_STILL_RADIUS = 0.12          # tracked centre hunts under pan
+POSE_GAP_RESET_SECONDS = 2.5      # non-qualifying gap closing a run
+POSE_QUALIFYING_MIN_SECONDS = 2.0  # qualifying density within span
+POSE_HAND_BELOW_SHOULDER = 0.12   # interaction band top
+POSE_HAND_ABOVE_HIP_MAX = 0.25    # wrist_y <= hip_y + this
+POSE_WRIST_OFFSET_MIN = 0.08      # |wrist_x-hip_x| reaching sideways
+POSE_WRIST_RANGE_MIN = 0.03       # rummaging wrist travel in run
 DEFAULT_COOLDOWN_SECONDS = 600.0   # 10 min between tamper alerts
 
 # Default zones recalibrated 2026-12-23 from his alert photos: in
@@ -757,6 +778,18 @@ class TamperGuard:
         self._last_observe_t: float | None = None
         self._last_person_t: float | None = None
         self._interaction_t: float | None = None
+        self._pose_seconds = 0.0
+        self._pose_run_seconds = 0.0
+        self._pose_qual_seconds = 0.0
+        self._pose_run_start = None
+        self._pose_anchor = None
+        self._pose_last_qual_t = None
+        self._pose_wrist_min = None
+        self._pose_wrist_max = None
+        self._pose_best_jpeg = None
+        self._pose_best_frame = None
+        self._pose_best_confidence = 0.0
+        self._pose_best_shift = (0.0, 0.0)
         self.anchor.reset()
 
     def begin_episode(self) -> None:
@@ -828,6 +861,9 @@ class TamperGuard:
         low = _low_hand(left, right)
         wrists = [(s.wrist_x, s.wrist_y) for s in (left, right)
                   if s is not None]
+        self._observe_pose_interaction(frame, jpeg, left, right,
+                                       centre, t, dt, confidence,
+                                       anchored, dx, dy)
 
         for zs in self._zone_states:
             polygon = zs.zone.shifted(dx, dy)
@@ -903,6 +939,95 @@ class TamperGuard:
                     zs.best_adjacent = True
                     zs.best_centre = centre
 
+    def _observe_pose_interaction(self, frame, jpeg, left, right,
+                                  centre, t, dt, confidence,
+                                  anchored, dx, dy) -> None:
+        """Pan-invariant sustained low-hand interaction evidence."""
+        qualifying = False
+        wrist = None
+        if centre is not None:
+            for smp in (left, right):
+                if smp is None:
+                    continue
+                hip_y = getattr(smp, "hip_y", None)
+                if hip_y is None or smp.shoulder_y is None:
+                    continue
+                deep = smp.wrist_y >= hip_y + POSE_DEEP_HAND_BELOW_HIP
+                bent = (hip_y - smp.shoulder_y) <= POSE_BENT_TORSO_MAX
+                # High-angle reality (replay 2026-12-24): reaching
+                # into a waist-height cabinet, wrist projects ABOVE
+                # hip (median wrist-hip -0.07..-0.10) with upright
+                # torso. Interaction band = hand below shoulder,
+                # not far below hip, offset sideways from hip.
+                band = (smp.wrist_y >= smp.shoulder_y
+                        + POSE_HAND_BELOW_SHOULDER
+                        and smp.wrist_y <= hip_y
+                        + POSE_HAND_ABOVE_HIP_MAX
+                        and smp.hip_x is not None
+                        and abs(smp.wrist_x - smp.hip_x)
+                        >= POSE_WRIST_OFFSET_MIN)
+                if (deep and bent) or band:
+                    qualifying = True
+                    wrist = (smp.wrist_x, smp.wrist_y)
+                    break
+        if qualifying:
+            if (self._pose_anchor is None
+                    or abs(centre[0] - self._pose_anchor[0])
+                    > POSE_STILL_RADIUS
+                    or abs(centre[1] - self._pose_anchor[1])
+                    > POSE_STILL_RADIUS):
+                # Body relocated: new stillness anchor, run restarts
+                # (walking with a low hand must not accumulate).
+                self._pose_anchor = centre
+                self._pose_run_seconds = 0.0
+                self._pose_qual_seconds = 0.0
+                self._pose_run_start = t
+                self._pose_wrist_min = self._pose_wrist_max = wrist
+            if (self._pose_last_qual_t is not None
+                    and t - self._pose_last_qual_t
+                    > POSE_GAP_RESET_SECONDS):
+                self._pose_run_seconds = 0.0
+                self._pose_qual_seconds = 0.0
+                self._pose_run_start = t
+                self._pose_wrist_min = self._pose_wrist_max = wrist
+            if self._pose_run_start is None:
+                self._pose_run_start = t
+            self._pose_qual_seconds += dt
+            self._pose_run_seconds = t - self._pose_run_start
+            self._pose_last_qual_t = t
+            if wrist is not None:
+                lo = self._pose_wrist_min or wrist
+                hi = self._pose_wrist_max or wrist
+                self._pose_wrist_min = (min(lo[0], wrist[0]),
+                                        min(lo[1], wrist[1]))
+                self._pose_wrist_max = (max(hi[0], wrist[0]),
+                                        max(hi[1], wrist[1]))
+            wrist_range = 0.0
+            if self._pose_wrist_min and self._pose_wrist_max:
+                wrist_range = max(
+                    self._pose_wrist_max[0] - self._pose_wrist_min[0],
+                    self._pose_wrist_max[1] - self._pose_wrist_min[1])
+            if wrist_range >= POSE_WRIST_RANGE_MIN and \
+                    self._pose_qual_seconds >= \
+                    POSE_QUALIFYING_MIN_SECONDS:
+                self._pose_seconds = max(self._pose_seconds,
+                                         self._pose_run_seconds)
+            if self._interaction_t is None and \
+                    self._pose_run_seconds >= 1.0:
+                self._interaction_t = t
+            if jpeg or frame is not None:
+                effective = confidence if anchored else min(
+                    confidence, MIN_ANCHOR_CONFIDENCE)
+                if (self._pose_best_jpeg is None
+                        and self._pose_best_frame is None) or \
+                        self._pose_run_seconds >= \
+                        POSE_INTERACTION_MIN_SECONDS:
+                    self._pose_best_jpeg = jpeg
+                    self._pose_best_frame = None if jpeg else (
+                        frame.copy() if hasattr(frame, "copy") else frame)
+                    self._pose_best_confidence = effective
+                    self._pose_best_shift = (dx, dy)
+
     def _score_zone(self, zs: _ZoneState, anchored: bool) -> None:
         """Award points once per signal per zone. Entries award
         nothing; reach points need sustained total time in zone.
@@ -965,20 +1090,46 @@ class TamperGuard:
         best = max(self._zone_states, key=lambda zs: zs.score,
                    default=None)
         confidence, matched = self._anchor_quality()
+        pose_alert = self._pose_seconds >= POSE_INTERACTION_MIN_SECONDS
+        if pose_alert and (best is None
+                           or best.score < ALERT_THRESHOLD):
+            # Synthesise a generic interaction candidate: geometry
+            # cannot honestly name the object in tracked framing.
+            cand = _ZoneState(Zone("door", ((0.0, 0.0), (1.0, 0.0),
+                                            (1.0, 1.0), (0.0, 1.0))))
+            cand.anchored_points = ALERT_THRESHOLD + 1
+            cand.reasons = [f"sustained low-hand interaction "
+                            f"{self._pose_seconds:.1f}s "
+                            f"(pose-relative, tracked framing)"]
+            cand._awarded = {"reach", "bend"}
+            cand.best_jpeg = self._pose_best_jpeg
+            cand.best_frame = self._pose_best_frame
+            cand.best_confidence = self._pose_best_confidence
+            cand.best_shift = self._pose_best_shift
+            cand.best_adjacent = True
+            log.info("tamper: pose-relative interaction %.1fs "
+                     "zone_score=%d anchor_confidence=%.2f matched=%d",
+                     self._pose_seconds,
+                     best.score if best is not None else 0,
+                     confidence, matched)
+            best = cand
         if best is None or best.score < ALERT_THRESHOLD:
             if best is not None and (best.score > 0
-                                     or best.rejected_reach_seconds > 0):
+                                     or best.rejected_reach_seconds > 0
+                                     or self._pose_seconds > 0
+                                     or self._pose_run_seconds > 0):
                 log.info(
                     "tamper: below threshold zone=%s score=%d/%d "
                     "reasons=%s reach=%.1fs entries=%d bend=%.1fs "
                     "linger=%.1fs rejected_reach=%.1fs "
+                    "pose_interaction=%.1fs "
                     "anchor_shift=(%.2f,%.2f) anchor_confidence=%.2f "
                     "matched=%d method=%s",
                     best.zone.name, best.score, ALERT_THRESHOLD,
                     "; ".join(best.reasons) or "none",
                     best.reach_seconds, best.reach_entries,
                     best.bend_seconds, best.linger_seconds,
-                    best.rejected_reach_seconds,
+                    best.rejected_reach_seconds, self._pose_seconds,
                     self.anchor.dx, self.anchor.dy, confidence, matched,
                     getattr(self.anchor, "last_method", "unknown"))
             return "below-threshold"

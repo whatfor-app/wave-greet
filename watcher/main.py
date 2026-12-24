@@ -25,6 +25,7 @@ from .linger import LingerGuard, episode_watch_seconds
 from .photographing import PhotographingGuard
 from .show_camera import CameraShow, start_show_camera_thread
 from .tamper import TamperGuard
+from .version import BUILD, VERSION
 from .wave import detect_wave_early, detect_wave_either_hand
 
 log = logging.getLogger("wave-greet")
@@ -297,6 +298,7 @@ def run(cfg: Config) -> int:
     except Exception as exc:
         log.error("pose API self-check FAILED: %s", exc)
         return 3
+    log.info("wave-greet version %s build %s starting", VERSION, BUILD)
     log.info("pose API self-check OK: mediapipe %s solutions.pose available",
              mp_version)
 
@@ -317,6 +319,7 @@ def run(cfg: Config) -> int:
     greeter = SmartGreeter(cfg, ha)
     cooldown = Cooldown(cfg.cooldown_seconds)
     state = {"status": "idle", "dry_run": cfg.dry_run,
+             "version": VERSION, "build": BUILD,
              "last_wave": None, "last_greeting": None,
              "greeting_pending": False, "last_wave_alert": None,
              "last_wave_camera_show": None, "last_camera_home": None,
