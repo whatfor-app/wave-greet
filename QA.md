@@ -572,3 +572,27 @@
   above exercised real cv2/mediapipe 0.10.21).
 - Unverified live: new pose path on NAS framing, linger jitter on
   real pan, snapshot recovery against HA 500s.
+
+## 2026-12-24 short-test miss + evidence integrator (local)
+- Live: 13:13 pose_interaction=4.3s vs 4.5s bar missed; 15:59
+  two-person cabinet ~6s hand-inside, back to camera, pose=2.5s
+  score 0 missed; 15:18 long episode alerted score 8.
+- Independent QA acceptance first: tests/test_acceptance_short_tamper.py
+  11 tests (4.0/4.3s cabinet+dustbin with gaps/dropout alert;
+  3.0/3.5s, walk-past, neighbours, resting, phone-waist silent;
+  wave exempt).
+- Architecture (user challenge: shapes don't sustain): pose path
+  refactored to evidence integrator, see README. E integrates
+  stillness (centre+background-shift speed) x hand activity
+  (band/deep +1, occluded +0.8, phone -0.6, raised -1), EMA
+  fast-rise/slow-drain, 0.7s occlusion hold, decay tau 4s,
+  alert peak E>=3.6. Zone path unchanged as parallel input.
+- Replay actual PoseTracker+TamperGuard 4.8fps: all 3 user videos
+  alerted (evidence 4.06 / 5.55 / 5.14); two-person video starts
+  6/8/10/11s all alerted (evidence 4.02/4.09/3.35+zone4/3.02+zone6);
+  degraded 3.0/2.5fps alerted. Note replay alerted even pre-fix at
+  some offsets — live sampling/phase differs; integrator margins
+  are the robustness claim, not replay alone.
+- Version 2026.12.24.2. Full suite 384 tests OK, 1 skip.
+- Unverified live: integrator on NAS stream phase/fps, second-person
+  identity switching, phone/resting negatives at door.

@@ -359,16 +359,26 @@ episode end (person gone or 30 s cap) so a wave later in the visit
 still exempts.
 
 
-Pose-relative path (2026-12-24 live miss): the tracking camera centres
-the person, so park-frame zones can be perfectly anchored yet never
-adjacent to the tracked body (cabinet off-frame in park view, centre
-in tracked framing; live score 0/4, anchor conf 1.00). A second,
-pan-invariant path therefore alerts on sustained interaction-band
-hand (below shoulder, offset from hip — high-angle wrist projects
-above hip at a waist-height cabinet) + near-stationary body +
-rummaging wrist for >=4.5s, captioned generically as door
-interaction. Walk-past, brief brush, 3s pause and resting-hand
-shapes stay silent; handshake exempts both paths.
+Pose-relative evidence integrator (2026-12-24, replaces shape
+branches): the tracking camera centres the person, so park-frame
+zones can be perfectly anchored yet never adjacent to the tracked
+body. One signed evidence state E (seconds-equivalent) integrates
+stillness x hand-activity per frame and decays when evidence stops;
+alert at peak E >= 3.6. Stillness uses body-centre speed AND
+background-shift speed (tracked walking keeps the body centred
+while the world moves). Hand activity: +1 interaction band
+(below shoulder, offset sideways from hip = object side) or
+deep+bent; +0.8 wrist occluded/disappeared while bent (hand inside
+cabinet/bin is evidence, not absence); -0.6 phone/clasp at waist;
+-1 raised hand. EMA smoothing (fast rise, slow drain) plus 0.7s
+occlusion hold interpolates dropped samples at ~4.8fps instead of
+truncating runs; sustained negatives drain E. This generalises
+because it models the physical event (stationary person + hand
+working at an object side, over time) rather than enumerating
+poses: new cabinet/rack/bin geometries change rates, not branches.
+Zone scoring remains as a parallel input naming the object when
+geometry allows. Walk-past, neighbours, 3s pause, 3.5s shape,
+resting hand, phone-at-waist stay silent; handshake exempts.
 
 ## Stranger linger alert (Telegram)
 
