@@ -44,6 +44,8 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            BUILD_SHA=${{ steps.sha.outputs.short }}
           tags: |
             ghcr.io/whatfor-app/wave-greet:latest
             ghcr.io/whatfor-app/wave-greet:sha-${{ steps.sha.outputs.short }}
