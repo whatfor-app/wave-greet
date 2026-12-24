@@ -10,6 +10,6 @@ CasaOS, never `latest` (restart/latest can reuse a cached image).
 """
 import os
 
-VERSION = "2026.12.24.1"
+VERSION = "2026.12.24.2"
 BUILD_SHA = os.environ.get("WAVE_GREET_BUILD_SHA", "").strip() or "local"
 BUILD = f"{VERSION}+{BUILD_SHA}"

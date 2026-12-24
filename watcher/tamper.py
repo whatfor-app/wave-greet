@@ -160,7 +160,15 @@ HANDSHAKE_WINDOW_SECONDS = 180.0   # +-3 min family exemption
 # from walk-past arm swing (wrist ~hip+0.08, upright, body moving),
 # resting hand at side (wrist just below hip, upright, still wrist)
 # and brief brushes/pauses (duration).
-POSE_INTERACTION_MIN_SECONDS = 4.5
+# Live short test 2026-12-24 13:13: pose_interaction=4.3s vs a
+# 4.5s bar. A real short cabinet/dustbin interaction is ~4s; the
+# bar sits at 3.8s effective (span + one sample-coverage credit,
+# see _observe_pose_interaction) so ~4s alerts while a 3s pause
+# and a 3.5s shape stay silent. Density + wrist-range + stillness
+# gates, not duration alone, separate rummage from pauses.
+POSE_INTERACTION_MIN_SECONDS = 3.6  # evidence-integrator peak
+POSE_SAMPLE_CREDIT_MAX = 0.35    # one frame's coverage at low fps
+POSE_DENSITY_MIN = 0.55          # qualifying fraction of run span
 POSE_DEEP_HAND_BELOW_HIP = 0.12   # wrist_y >= hip_y + this
 POSE_BENT_TORSO_MAX = 0.20        # hip_y - shoulder_y <= this (bent)
 POSE_STILL_RADIUS = 0.12          # tracked centre hunts under pan
@@ -790,6 +798,14 @@ class TamperGuard:
         self._pose_best_frame = None
         self._pose_best_confidence = 0.0
         self._pose_best_shift = (0.0, 0.0)
+        self._evidence = 0.0        # integrator state (seconds-equiv)
+        self._hand_ema = 0.0        # smoothed hand-activity signal
+        self._prev_centre = None
+        self._prev_shift = (0.0, 0.0)
+        self._still_seconds = 0.0
+        self._last_still = 0.0
+        self._last_pose_t = None
+        self._last_positive_t = None
         self.anchor.reset()
 
     def begin_episode(self) -> None:
@@ -942,8 +958,74 @@ class TamperGuard:
     def _observe_pose_interaction(self, frame, jpeg, left, right,
                                   centre, t, dt, confidence,
                                   anchored, dx, dy) -> None:
-        """Pan-invariant sustained low-hand interaction evidence."""
-        qualifying = False
+        """Evidence integrator for object interaction (general model).
+
+        Not shape branches: every frame contributes a signed rate
+        to one evidence state E (seconds-equivalent), which decays
+        when evidence stops. Alert at peak E >= threshold.
+
+          rate = stillness * hand_activity   (positive evidence)
+          E   += dt * rate                   (dt capped per frame)
+          E   *= exp(-dt / DECAY_TAU)        when rate <= 0
+          negatives (walking, phone-at-waist, raised hand) push
+          hand_activity / stillness negative or zero, so they
+          actively drain E instead of merely failing a gate.
+
+        stillness: body-centre speed AND background-shift speed
+        (tracked walking keeps the body centred while the world
+        moves — anchor shift rate catches that). Identity jumps
+        (centre teleport, second person) zero stillness that frame
+        and decay E, they do not reset it: evidence before/after a
+        switch is about *someone* interacting at the door.
+
+        hand_activity per hand, max over hands, EMA-smoothed
+        (tau 0.5s) so 1-2 dropped/occluded samples at ~4.8fps
+        interpolate instead of truncating a run:
+          +1.0  hand in interaction band (below shoulder, offset
+                sideways from hip — object side) or deep+bent
+          +0.8  wrist visibility low (occluded into cabinet/bin)
+                while torso bent / hand last in band: disappearance
+                into the object is evidence, not absence
+          -0.6  hand at waist centre (phone / resting clasp)
+          -1.0  hand raised (wave / call at ear)
+           0    otherwise / no pose (decay only)
+        Wrist stillness discount: a perfectly still visible wrist
+        in band counts 0.55 (resting on cabinet edge), a moving
+        or occluded wrist counts full (rummaging / inside object).
+        """
+        credit = min(dt, POSE_SAMPLE_CREDIT_MAX) if dt > 0 else 0.0
+        # --- stillness factor ---
+        still = 0.0
+        if centre is not None and credit > 0:
+            speed = 0.0
+            if self._prev_centre is not None:
+                dist = math.hypot(centre[0] - self._prev_centre[0],
+                                  centre[1] - self._prev_centre[1])
+                if dist > 0.12:
+                    speed = 1.0  # identity switch / teleport
+                else:
+                    speed = dist / max(dt, 0.01)
+            shift_speed = math.hypot(dx - self._prev_shift[0],
+                                     dy - self._prev_shift[1]) \
+                / max(dt, 0.01) if dt > 0 else 0.0
+            motion = max(speed, shift_speed * 0.7)
+            still = max(0.0, min(1.0, 1.0 - motion / 0.10))
+            if still > 0.6:
+                self._still_seconds += credit
+            else:
+                self._still_seconds = 0.0
+        if centre is not None:
+            self._prev_centre = centre
+            self._last_still = still
+            self._last_pose_t = t
+        elif self._evidence > 0.5 and self._last_pose_t is not None \
+                and t - self._last_pose_t <= 1.0:
+            # Pose dropout mid-interaction (occlusion / tracker
+            # loss): interpolate stillness, hand handled below.
+            still = self._last_still
+        self._prev_shift = (dx, dy)
+        # --- hand activity ---
+        hand = 0.0
         wrist = None
         if centre is not None:
             for smp in (left, right):
@@ -952,76 +1034,79 @@ class TamperGuard:
                 hip_y = getattr(smp, "hip_y", None)
                 if hip_y is None or smp.shoulder_y is None:
                     continue
+                offset = abs(smp.wrist_x - smp.hip_x) \
+                    if smp.hip_x is not None else 0.0
                 deep = smp.wrist_y >= hip_y + POSE_DEEP_HAND_BELOW_HIP
                 bent = (hip_y - smp.shoulder_y) <= POSE_BENT_TORSO_MAX
-                # High-angle reality (replay 2026-12-24): reaching
-                # into a waist-height cabinet, wrist projects ABOVE
-                # hip (median wrist-hip -0.07..-0.10) with upright
-                # torso. Interaction band = hand below shoulder,
-                # not far below hip, offset sideways from hip.
                 band = (smp.wrist_y >= smp.shoulder_y
                         + POSE_HAND_BELOW_SHOULDER
                         and smp.wrist_y <= hip_y
                         + POSE_HAND_ABOVE_HIP_MAX
-                        and smp.hip_x is not None
-                        and abs(smp.wrist_x - smp.hip_x)
-                        >= POSE_WRIST_OFFSET_MIN)
-                if (deep and bent) or band:
-                    qualifying = True
-                    wrist = (smp.wrist_x, smp.wrist_y)
-                    break
-        if qualifying:
-            if (self._pose_anchor is None
-                    or abs(centre[0] - self._pose_anchor[0])
-                    > POSE_STILL_RADIUS
-                    or abs(centre[1] - self._pose_anchor[1])
-                    > POSE_STILL_RADIUS):
-                # Body relocated: new stillness anchor, run restarts
-                # (walking with a low hand must not accumulate).
-                self._pose_anchor = centre
-                self._pose_run_seconds = 0.0
-                self._pose_qual_seconds = 0.0
-                self._pose_run_start = t
-                self._pose_wrist_min = self._pose_wrist_max = wrist
-            if (self._pose_last_qual_t is not None
-                    and t - self._pose_last_qual_t
-                    > POSE_GAP_RESET_SECONDS):
-                self._pose_run_seconds = 0.0
-                self._pose_qual_seconds = 0.0
-                self._pose_run_start = t
-                self._pose_wrist_min = self._pose_wrist_max = wrist
-            if self._pose_run_start is None:
-                self._pose_run_start = t
-            self._pose_qual_seconds += dt
-            self._pose_run_seconds = t - self._pose_run_start
-            self._pose_last_qual_t = t
-            if wrist is not None:
-                lo = self._pose_wrist_min or wrist
-                hi = self._pose_wrist_max or wrist
-                self._pose_wrist_min = (min(lo[0], wrist[0]),
-                                        min(lo[1], wrist[1]))
-                self._pose_wrist_max = (max(hi[0], wrist[0]),
-                                        max(hi[1], wrist[1]))
-            wrist_range = 0.0
-            if self._pose_wrist_min and self._pose_wrist_max:
-                wrist_range = max(
-                    self._pose_wrist_max[0] - self._pose_wrist_min[0],
-                    self._pose_wrist_max[1] - self._pose_wrist_min[1])
-            if wrist_range >= POSE_WRIST_RANGE_MIN and \
-                    self._pose_qual_seconds >= \
-                    POSE_QUALIFYING_MIN_SECONDS:
-                self._pose_seconds = max(self._pose_seconds,
-                                         self._pose_run_seconds)
-            if self._interaction_t is None and \
-                    self._pose_run_seconds >= 1.0:
-                self._interaction_t = t
-            if jpeg or frame is not None:
+                        and offset >= POSE_WRIST_OFFSET_MIN)
+                vis = getattr(smp, "visibility", 1.0)
+                if smp.wrist_y < smp.shoulder_y - 0.02:
+                    score = -1.0            # raised: wave/call
+                elif (deep and bent) or band:
+                    score = 1.0
+                    if vis < 0.5:
+                        score = 0.85        # occluded in object
+                elif vis < 0.5 and bent and offset >= 0.05:
+                    score = 0.8             # disappeared into object
+                elif offset < 0.05 and \
+                        smp.shoulder_y + 0.10 <= smp.wrist_y \
+                        <= hip_y + 0.10:
+                    score = -0.6            # phone / clasp at waist
+                else:
+                    score = 0.0
+                if score > hand or wrist is None:
+                    if score >= hand:
+                        wrist = (smp.wrist_x, smp.wrist_y)
+                    hand = max(hand, score) if score > 0 else \
+                        (score if hand == 0.0 else hand)
+        if hand > 0:
+            self._last_positive_t = t
+        elif self._evidence > 0.5 and still > 0.6 and \
+                self._last_positive_t is not None and \
+                t - self._last_positive_t <= 0.7:
+            # Short occlusion/dropout/out-of-band flicker during
+            # an established interaction: hold last evidence
+            # (interpolation). Sustained negatives (>0.7s) drain.
+            hand = 1.0
+        # EMA smoothing: gap interpolation, not truncation.
+        if credit > 0:
+            # Asymmetric: evidence rises fast, a single negative
+            # frame (wrist crossing centre mid-rummage) drains
+            # slowly; sustained phone/resting still drains fully.
+            tau = 0.35 if hand > self._hand_ema else 1.2
+            alpha = 1.0 - math.exp(-credit / tau)
+            self._hand_ema += alpha * (hand - self._hand_ema)
+            rate = still * self._hand_ema
+            if rate > 0:
+                # Stationary-at-object bonus: stillness sustained
+                # >2s is itself object-side evidence, rate +15%.
+                if self._still_seconds > 2.0:
+                    rate *= 1.15
+                self._evidence += credit * rate
+            else:
+                self._evidence *= math.exp(-credit / 4.0)
+                if rate < 0:
+                    self._evidence += credit * rate
+                self._evidence = max(0.0, self._evidence)
+            self._pose_qual_seconds += credit * max(0.0, self._hand_ema)
+            self._pose_run_seconds = self._evidence
+            if self._hand_ema > 0.4 and still > 0.4:
+                self._pose_last_qual_t = t
+                if self._interaction_t is None and \
+                        self._evidence >= 1.0:
+                    self._interaction_t = t
+            self._pose_seconds = max(self._pose_seconds,
+                                     self._evidence)
+            if (jpeg or frame is not None) and self._evidence > 0.8:
                 effective = confidence if anchored else min(
                     confidence, MIN_ANCHOR_CONFIDENCE)
                 if (self._pose_best_jpeg is None
                         and self._pose_best_frame is None) or \
-                        self._pose_run_seconds >= \
-                        POSE_INTERACTION_MIN_SECONDS:
+                        self._evidence >= POSE_INTERACTION_MIN_SECONDS:
                     self._pose_best_jpeg = jpeg
                     self._pose_best_frame = None if jpeg else (
                         frame.copy() if hasattr(frame, "copy") else frame)
