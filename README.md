@@ -41,7 +41,7 @@ Alexa Media Player notify entity, long-lived token (`ha/SETUP.md`).
    ```yaml
    services:
      wave-greet:
-       image: ghcr.io/whatfor-app/wave-greet:latest
+       image: ghcr.io/whatfor-app/wave-greet:sha-CHANGE_ME  # immutable tag, never :latest
        container_name: wave-greet
        restart: unless-stopped
        network_mode: host
@@ -71,7 +71,12 @@ Alexa Media Player notify entity, long-lived token (`ha/SETUP.md`).
 5. Happy? Edit the app in CasaOS, set `WAVE_GREET_DRY_RUN` to `false`,
    restart the app, wave again — Alexa greets you for real.
 
-Updates later: CasaOS app → update/recreate pulls the newest `:latest`.
+Updates later: change the CasaOS **Tag** to the new immutable
+`sha-<short>` tag and Save. Never deploy `:latest` — it is a floating
+tag, restart can reuse a cached image, and logs cannot prove which
+build ran (live lesson 2026-12-24). Startup logs
+`wave-greet version <v> build <v>+<sha> starting`; `/health` carries
+`version`/`build` too. Confirm that line before any retest.
 
 ## Before you install (read-only headroom check)
 If your NAS runs other services, check headroom first — these commands
@@ -353,6 +358,17 @@ Single-person pose: a second person may be missed. Alert lands at
 episode end (person gone or 30 s cap) so a wave later in the visit
 still exempts.
 
+
+Pose-relative path (2026-12-24 live miss): the tracking camera centres
+the person, so park-frame zones can be perfectly anchored yet never
+adjacent to the tracked body (cabinet off-frame in park view, centre
+in tracked framing; live score 0/4, anchor conf 1.00). A second,
+pan-invariant path therefore alerts on sustained interaction-band
+hand (below shoulder, offset from hip — high-angle wrist projects
+above hip at a waist-height cabinet) + near-stationary body +
+rummaging wrist for >=4.5s, captioned generically as door
+interaction. Walk-past, brief brush, 3s pause and resting-hand
+shapes stay silent; handshake exempts both paths.
 
 ## Stranger linger alert (Telegram)
 

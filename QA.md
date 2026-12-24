@@ -542,3 +542,33 @@
 - NOT verified live: phase-correlation confidence distribution on
   real night/pan frames (cv2 absent in build env), next live test
   is acceptance.
+
+
+## 2026-12-24 tamper miss fix (local, unpublished)
+- Acceptance tests written first by independent QA slice:
+  tests/test_acceptance_tamper_miss.py (19 tests; 9 pass / 10 fail
+  before fix, reproducing live miss; 19/19 after).
+- Root cause: tracked framing — park zones anchored perfectly
+  (conf 1.00, matched 61) but never adjacent to centred body, so
+  reach/bend/linger starved (score 0/4). Pose-relative sustained
+  interaction path added (see README); high-angle geometry from
+  replay: wrist-hip median -0.07..-0.10, upright torso.
+- Replay (actual PoseTracker+TamperGuard, 4.5fps, both user videos,
+  no handshake): cabinet example alerted shoe_rack 8/4 reach 14.1s
+  (first 40s); 21:13 video alerted shoe_rack 8/4 reach 14.2s.
+  Episode starting mid-interaction (t=5s, cabinet): shoe_rack
+  score 0 (live-miss shape reproduced), dustbin 4/4 + pose 4.6s,
+  alerted. Starts at t=0/5/10s all alerted both videos.
+- Linger: centre jump now pending relocation; return within 6s =
+  pan jitter, segment continues (live jump_resets=11). Persisted
+  one-way relocation still splits.
+- Version stamp: watcher/version.py, startup log
+  `wave-greet version ... build ... starting`, Dockerfile
+  BUILD_SHA arg wired from workflow commit SHA. Deploy immutable
+  sha-<short> tag, never latest.
+- Snapshot fallback: exponential backoff to 5s, first+every-10th
+  failure logged, recovery logged (HA HTTP 500 storm 10:35).
+- Full suite: 373 tests, OK, 1 skip (cv2 synthetic-pan; replay
+  above exercised real cv2/mediapipe 0.10.21).
+- Unverified live: new pose path on NAS framing, linger jitter on
+  real pan, snapshot recovery against HA 500s.
